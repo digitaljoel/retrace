@@ -11,6 +11,7 @@ import difflib, http.client, json, math, re, sys, time, urllib.error, urllib.par
 
 HEADERS = {"User-Agent": "retrace/0.1 (golf replay viewer)", "Accept": "application/json"}
 NEAR_KM = 40
+VERSION = 3          # raised when the search gets better, so courses it missed are looked for again
 # words that say nothing about which course it is
 COMMON = {"golf", "club", "course", "courses", "country", "the", "of", "at", "and", "gc", "cc", "g", "c", "links",
           "resort", "gsp", "hd", "v1", "v2", "v3", "national", "municipal", "muni", "park"}
@@ -71,20 +72,31 @@ def find(name, town, say=print):
     d = NEAR_KM / 111.3
     box = f"{lon - d / math.cos(math.radians(lat)):.4f},{lat + d:.4f},{lon + d / math.cos(math.radians(lat)):.4f},{lat - d:.4f}"
     best, seen = None, set()
-    # the place search matches every word it's given, so search each distinctive word on its own
+    # every golf course mapped near the town ("golf course" asks for that kind of place, not those words),
+    # then, in case there are too many to list, each distinctive word on its own: the place search matches
+    # every word it's given, and a lone word can be crowded out by streets and lakes of the same name
+    queries = [dict(q="golf course", limit=40)]
     for w in sorted(want, key=len, reverse=True)[:4]:
-        for h in nominatim(q=f"{w} golf", viewbox=box, bounded=1, limit=20) + nominatim(q=w, viewbox=box, bounded=1, limit=20):
+        queries += [dict(q=f"{w} golf course", limit=20), dict(q=w, limit=20)]
+    for qp in queries:
+        for h in nominatim(viewbox=box, bounded=1, **qp):
             if h.get("type") != "golf_course" or h["osm_id"] in seen:
                 continue
             seen.add(h["osm_id"])
-            theirs = words(h.get("name") or h["display_name"].split(",")[0])
-            # a word counts if it's in the course file's name, give or take a letter ("Koasati", "Kosati")
-            shared = sum(any(difflib.SequenceMatcher(None, a, b).ratio() >= 0.8 for b in want) for a in theirs)
-            # all of the mapped name's own words, or at least two, so a lone shared "Pines" or "Fish" isn't enough
-            if not shared or (shared < len(theirs) and shared < 2):
+            mapped = h.get("name") or h["display_name"].split(",")[0]
+            theirs = words(mapped)
+            # a word counts if it's in the other name too, give or take a letter ("Koasati", "Kosati")
+            alike = lambda a, b: difflib.SequenceMatcher(None, a, b).ratio() >= 0.8
+            shared = sum(any(alike(a, b) for b in want) for a in theirs)
+            covered = all(any(alike(a, b) for b in theirs) for a in want)
+            # all of the mapped name's words, all of the course file's ("FarmLinks" in "FarmLinks Golf Course at
+            # Pursell Farms"), or at least two, so a lone shared "Pines" or "Fish" isn't enough
+            if not shared or (shared < len(theirs) and shared < 2 and not covered):
                 continue
             km = math.hypot(float(h["lat"]) - lat, (float(h["lon"]) - lon) * math.cos(math.radians(lat))) * 111.3
-            score = (shared / len(theirs), shared, -km)
+            # then the whole names, so "Muirfield Village Golf Club" beats "The Country Club at Muirfield Village"
+            whole = difflib.SequenceMatcher(None, name.lower(), mapped.lower()).ratio()
+            score = (max(shared / len(theirs), covered), shared, round(whole, 2), -km)
             if not best or score > best[0]:
                 best = (score, float(h["lat"]), float(h["lon"]), h.get("name") or h["display_name"].split(",")[0])
     if not best:

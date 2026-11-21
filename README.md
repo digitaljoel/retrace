@@ -310,9 +310,11 @@ course tries again. Everything is kept in `C:\Users\<you>\Retrace\course-data`; 
 download it fresh.
 
 Many course files have no location, only the course's name and town. For those, Retrace looks the course up on
-OpenStreetMap by name near that town, and the log says what it found. It finds most real courses; it can't find
-one that's mapped under a quite different name, or one that isn't mapped at all. A course that isn't found is
-looked for again after a week.
+OpenStreetMap by name among the golf courses near that town, and the log says what it found. It finds most real
+courses; it can't find one that's mapped under a quite different name, one whose course file names the wrong
+town, or one that isn't mapped at all. A course that isn't found is looked for again after a week, or as soon as
+an update improves the search. A lidar survey is only used if the balls sit on its ground; otherwise the next
+survey, or the worldwide terrain, is tried.
 
 GSPro courses are usually built facing north, but not always. A course that's turned, or on ground too flat to
 place it by its heights, is placed by matching its greens to the mapped greens instead.

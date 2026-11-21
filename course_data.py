@@ -28,6 +28,7 @@ UA = {"User-Agent": "retrace/0.1 (golf replay viewer)"}
 USGS_INDEX = "https://raw.githubusercontent.com/hobuinc/usgs-lidar/master/boundaries/resources.geojson"
 TILES = "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png"
 HALF_WIDTH, HALF_HEIGHT = 2600, 2000       # metres of terrain tiles around the course point
+LIDAR_MAP_FIT = 3.0                        # metres: how far off the lidar ground the balls can be, placed from the map
 MAX_SURVEYS = 2                            # surveys to try before moving on to the terrain tiles
 LIDAR_CREDIT = "public USGS lidar"
 TILES_CREDIT = "Mapzen terrain tiles"
@@ -119,14 +120,19 @@ def tiles_dem(lat, lon, path, z=15, res=5.0):
         d.write(Z, 1)
 
 
-def alignment_holds(path, state=None):
-    """Whether a solved alignment agrees with where the balls landed. The reason goes in state["alignment"]."""
+def alignment_holds(path, state=None, heights=False):
+    """Whether a solved alignment agrees with where the balls landed. The reason goes in state["alignment"].
+    With heights, a course placed by its greens must also sit on the ground, as lidar has to: a survey with
+    no ground under the course would otherwise be kept, and the page drawn flat."""
     al = json.loads(Path(path).read_text(encoding="utf-8"))
     q = al.get("quality") or {}
     ball = (al.get("fit", {}).get("ball") or {}).get("median_abs_m", 99)
     if q.get("greenLies", 0) >= 3:
         verdict = q["greenInside"] >= 0.5
         why = f"{q['greenInside'] * 100:.0f}% of green lies on a mapped green"
+        if heights and ball > LIDAR_MAP_FIT:
+            verdict = False
+            why += f", but the balls are {'not on this ground' if ball >= 99 else f'within {ball:.2f} m of the ground'}"
     elif "greenLies" in q:
         verdict, why = al["coarseSpread"] <= 3.0, f"height spread {al['coarseSpread']:.2f} m"
     else:
@@ -174,17 +180,19 @@ def find_location(d, name, town):
         found = {}
     if found.get("lat") is not None and found.get("query") == [name, town]:
         return found["lat"], found["lon"]
-    if found.get("query") == [name, town] and time.time() - found.get("when", 0) < LOOK_AGAIN_DAYS * 86400:
+    import find_course
+    # "not found" is remembered for a while, unless the finder has got better since
+    if (found.get("query") == [name, town] and found.get("finder") == find_course.VERSION
+            and time.time() - found.get("when", 0) < LOOK_AGAIN_DAYS * 86400):
         print(f"{name} wasn't found on OpenStreetMap near {town} when it was last looked for, so there's no map or real terrain", flush=True)
         return None
     print(f"its course file has no location, so looking for \"{name}\" near \"{town}\" on OpenStreetMap", flush=True)
-    import find_course
     try:
         hit = find_course.find(name, town, say=lambda s: print(s, flush=True))
     except Exception as e:   # no answer from the server: try again next time, rather than remembering "not found"
         print(f"  couldn't look it up ({str(e)[:200]}); it's tried again with the next round", flush=True)
         return None
-    found = {"query": [name, town], "when": time.time()}
+    found = {"query": [name, town], "when": time.time(), "finder": find_course.VERSION}
     if hit:
         found.update(lat=hit[0], lon=hit[1], name=hit[2])
         print(f"  found {hit[2]} at {hit[0]:.5f}, {hit[1]:.5f}", flush=True)
@@ -282,23 +290,24 @@ def main():
         return
 
     def try_alignment(rigid):
+        # lidar has to fit the balls' heights too; the coarse terrain tiles only need the course in the right place
         if line_up(["--rigid"] + ([f"--osm={p}" for p in osm] if have_map else []) if rigid else []):
             return True
         # the heights alone couldn't place it (flat ground, or a course built turned from north): try the map
         if have_map and state.get("golf"):
             why = state.get("alignment")
             print("placing the course from the map instead", flush=True)
-            if line_up(["--map"] + [f"--osm={p}" for p in osm]):
+            if line_up(["--map"] + [f"--osm={p}" for p in osm], heights=not rigid):
                 return True
             state["alignment"] = f"{why}; from the map, {state.get('alignment')}"
         return False
 
-    def line_up(extra):
+    def line_up(extra, heights=False):
         align.unlink(missing_ok=True)
         if not run("align_lidar.py", a.round, a.gkd, align, dem, *extra):
             state["alignment"] = "failed: align_lidar.py stopped with an error"
             return False
-        return alignment_holds(align, state)
+        return alignment_holds(align, state, heights)
 
     if state.get("elevation") == "tiles" and not state.get("aligned") and state.get("surveys") and have_map and state.get("golf")             and not state.get("lidar_from_map"):
         # lidar here was turned down before the map could place a course; it gets one more try now that it can
