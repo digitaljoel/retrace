@@ -360,9 +360,20 @@ To build a page by hand with `make_viewer.py`:
 
 ### Highlights
 The Highlights button at the top (or H) plays the round's best moments in order, picked from the round
-when the page loads: aces, eagles, shots holed from off the green and bomb drives (240+ yd carry) first,
-then stuck-it approaches, tap-ins (any shot from off the green that stops within 24 inches), birdies (the
-approach, then the putt rolling in) and the round's longest drive, then long putts holed. The longest drive
+when the page loads. Moments are ranked, best first:
+
+1. hole in one
+2. albatross
+3. eagle (however it was made: holed out, stuck approach and putt, or a long putt)
+4. shot holed from off the green
+5. birdie (the approach, then the putt rolling in)
+6. bomb drive (240+ yd carry) or stuck-it approach (50+ yd to inside 10 ft), ranked together: the longer
+   carry or the closer approach first
+7. tap-in (any shot from off the green that stops within 24 inches)
+8. the round's longest drive
+9. long putt holed
+
+The first four are always in the reel; the rest fill it up to ten moments in that order. The longest drive
 is the longest that finished in the fairway; if it was a bomb, the bomb's card says so, and a player with any
 bombs doesn't get a separate card for it, since a bomb that ran into the rough can be longer. A shot that ends
 in a penalty is never a highlight. In rounds with more than
