@@ -966,6 +966,22 @@ def encode(A, Wp, Hp, res, osm):
 TEX = surface_texture()
 
 
+def in_water(it):
+    """Whether a shot that ended in a penalty area went in the water: its end lies on mapped water (or a few
+    metres short of it, as the edges are traced from imagery), below the sea, or GSPro's landing material says
+    water. GSPro's penalty rows don't say whether the penalty area was water."""
+    if not it.get("pen") or it.get("ob"):
+        return False
+    if "water" in str(it["tdLie"]).lower():   # where GSPro names the water it landed in
+        return True
+    e = xz(it["end"])
+    if SEA is not None and it["end"][1] < SEA + 0.5:
+        return True
+    if OSM_L is not None and not OSM_L["water"].is_empty:
+        return float(shapely.distance(OSM_L["water"], shapely.points(*e))) <= 3.0
+    return False
+
+
 # ---------------------------------------------------------------- pack
 def played():
     """(epoch ms, local calendar day) for when the round was played. The day is taken in this
@@ -990,6 +1006,7 @@ def pack_item(it):
             "toPinM": round(it["toPin"], 2), "mph": round(it["mph"], 1), "vla": round(it["vla"], 1),
             "hla": round(it["hla"], 1), "spin": round(it["spin"]), "axis": round(it["axis"], 1),
             "apexFt": round(it["apexFt"]), "pen": it["pen"], "ob": it.get("ob", False), "holed": it["holed"],
+            **({"water": True} if in_water(it) else {}),
         }
     if it["kind"] == "penalty":
         return {"kind": "penalty", "stroke": it["stroke"], "gsn": it["gsn"], "drop": r1(it["drop"]), "dropLie": it["dropLie"], "toPinM": round(it["toPin"], 2), "ob": it.get("ob", False)}
