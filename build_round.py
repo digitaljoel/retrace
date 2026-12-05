@@ -305,7 +305,9 @@ S = dedup(samples)
 S_core = dedup(samples[:n_core]) if gkd else S
 track_xz = np.array(track_xz); roll_xz = np.array(roll_xz)
 
-CELL, PAD = (4.0, 150.0) if DEM else (6.0, 130.0)
+# lidar is usually 1 m, so a 2 m grid shows real bumps and swales; without it the ground is interpolated from
+# the shots, and a finer grid would add nothing but size
+CELL, PAD = (2.0, 150.0) if DEM else (6.0, 130.0)
 x0, x1 = S[:, 0].min() - PAD, S[:, 0].max() + PAD
 z0, z1 = S[:, 1].min() - PAD, S[:, 1].max() + PAD
 nx = int(math.ceil((x1 - x0) / CELL)) + 1
@@ -452,7 +454,6 @@ print(f"grid {nx}x{nz} @ {CELL} m; rest-point fit median {np.median(np.abs(rres)
 TAx, TAz = np.meshgrid(x0 + (np.arange(nx - 1) + 1 / 3) * CELL, z0 + (np.arange(nz - 1) + 1 / 3) * CELL)
 TBx, TBz = np.meshgrid(x0 + (np.arange(nx - 1) + 2 / 3) * CELL, z0 + (np.arange(nz - 1) + 2 / 3) * CELL)
 P = np.stack([np.stack([TAx, TAz], -1), np.stack([TBx, TBz], -1)], axis=2).reshape(-1, 2)
-CLS = np.zeros(len(P), dtype=np.uint8)
 
 
 def seg_dist(Q, a, b):
@@ -469,6 +470,11 @@ def poly_dist(Q, poly):
 
 
 def inside_poly(Q, poly):
+    import shapely
+    shape = shapely.Polygon(poly) if len(poly) >= 3 else None
+    if shape is not None and shape.is_valid:   # fast; a ring that crosses itself takes the even-odd rule below
+        shapely.prepare(shape)
+        return shapely.contains_xy(shape, Q[:, 0], Q[:, 1])
     x, y = Q[:, 0], Q[:, 1]; px, py = poly[:, 0], poly[:, 1]; n = len(poly); ins = np.zeros(len(Q), bool)
     j = n - 1
     for i in range(n):
@@ -477,137 +483,148 @@ def inside_poly(Q, poly):
     return ins
 
 
-near_tree = cKDTree(P)
-bunkers = []
-for hi, ch in enumerate(course_holes):
-    pin = xz(ch["pin"]); tee = xz(ch["tee"])
-    route = np.array([tee] + [xz(a) for a in ch["aims"]] + [pin])
-    ch["route"] = route
-    hole_pts = [(q, c) for (q, c, k) in rest_pts if k == hi]
-    pins2 = [xz(p) for p in ch["pins"]]
-    # local window for speed
-    lo = route.min(0) - 90; hi_ = route.max(0) + 90
-    W_ = np.where((P[:, 0] > lo[0]) & (P[:, 0] < hi_[0]) & (P[:, 1] > lo[1]) & (P[:, 1] < hi_[1]))[0]
-    Q = P[W_]
-    dG = np.min([np.linalg.norm(Q - p, axis=1) for p in pins2], axis=0)
-    for a in range(len(pins2)):
-        for b in range(a + 1, len(pins2)):
-            dG = np.minimum(dG, seg_dist(Q, pins2[a], pins2[b])[0])
-    gc = np.mean(pins2, axis=0)
-    ang = np.arctan2(Q[:, 1] - gc[1], Q[:, 0] - gc[0])
-    wob = 0.9 * np.sin(3 * ang + hi) + 0.6 * np.sin(5 * ang + 2 * hi)
-    near_off = [np.min([np.linalg.norm(q - p) for p in pins2]) for q, c in hole_pts if c not in (5,)]
-    rg = 8.5
-    off_close = [d for d in near_off if d < 14]
-    if off_close:
-        rg = max(4.5, min(rg, min(off_close) - 2.6))
-    d_route, s_route, L = poly_dist(Q, route)
-    others = [(q, c) for q, c in hole_pts if c in (1, 3, 4, 11)]
-    Wd = np.full(len(Q), 19.0); Rr = np.full(len(Q), 38.0)
-    if others:
-        o_d, o_s, _ = poly_dist(np.array([q for q, c in others]), route)
-        for (q, c), dd, ss in zip(others, o_d, o_s):
-            Wd = np.minimum(Wd, dd - 2.5 + np.maximum(0, np.abs(s_route - ss) - 10) * 0.6)
-            if c in (1, 11):
-                Rr = np.maximum(Rr, (dd + 9) - np.maximum(0, np.abs(s_route - ss) - 15) * 0.8)
-    Wd = np.maximum(Wd, 8.0)
-    par = ch["par"]
-    fw_start = 0 if par == 3 else min(100.0, max(35.0, L * 0.28))
-    fw_end = L - 12
-    corridor = (d_route < Rr) | (dG < rg + 24) | (np.linalg.norm(Q - tee, axis=1) < 26)
-    deep = (d_route < Rr + 14) & ~corridor
-    fair = (d_route < Wd) & (s_route > fw_start) & (s_route < fw_end) & (par > 3)
-    approach = (par == 3) & (d_route < 9) & (s_route > L - 40) & (s_route < L - 8)
-    green = dG < rg + wob
-    fringe = (dG < rg + wob + 2.4) & ~green
-    c = CLS[W_]
-    c[deep & (c == 0)] = 9
-    c[corridor & np.isin(c, (0, 9))] = 1
-    c[(fair | approach) & np.isin(c, (0, 9, 1))] = 2
-    c[fringe & np.isin(c, (0, 9, 1, 2))] = 8
-    c[green] = 3
-    # every tee box on the hole, oriented down the first leg
-    dirv = route[1] - route[0]; dirv /= np.linalg.norm(dirv); perp = np.array([-dirv[1], dirv[0]])
-    for tb in ch["teeBoxes"] + [ch["tee"]]:
-        rel = Q - xz(tb); al = rel @ dirv; sd_ = rel @ perp
-        c[(al > -9) & (al < 5) & (np.abs(sd_) < 5)] = 4
-    CLS[W_] = c
-    ch["greenR"] = rg
-    back = route[-2] - pin; back /= np.linalg.norm(back)
-    for sgn, deg in ((1, 64 + 9 * (hi % 3)), (-1, 76 - 7 * (hi % 2))):
-        a = math.radians(deg) * sgn
-        rot = np.array([back[0] * math.cos(a) - back[1] * math.sin(a), back[0] * math.sin(a) + back[1] * math.cos(a)])
-        far = max(np.dot(p - pin, rot) for p in pins2)
-        bunkers.append((pin + rot * (max(far, 0) + rg + 7), np.array([-rot[1], rot[0]]), 8.0, 4.2, False))
+def approx_surfaces(P):
+    """Each point's surface, worked out from the course file and the round: greens round the pins, fairways
+    and rough along each hole's line, tees, bunkers, penalty areas, the boundary, and every recorded lie.
+    Run on the triangles (what trees and the rest of the build read) and again on the surface texture's
+    pixels, so the edges drawn are as fine as the texture rather than stepped like the triangles."""
+    CLS = np.zeros(len(P), dtype=np.uint8)
+    near_tree = cKDTree(P)
+    bunkers = []
+    for hi, ch in enumerate(course_holes):
+        pin = xz(ch["pin"]); tee = xz(ch["tee"])
+        route = np.array([tee] + [xz(a) for a in ch["aims"]] + [pin])
+        ch["route"] = route
+        hole_pts = [(q, c) for (q, c, k) in rest_pts if k == hi]
+        pins2 = [xz(p) for p in ch["pins"]]
+        # local window for speed
+        lo = route.min(0) - 90; hi_ = route.max(0) + 90
+        W_ = np.where((P[:, 0] > lo[0]) & (P[:, 0] < hi_[0]) & (P[:, 1] > lo[1]) & (P[:, 1] < hi_[1]))[0]
+        Q = P[W_]
+        dG = np.min([np.linalg.norm(Q - p, axis=1) for p in pins2], axis=0)
+        for a in range(len(pins2)):
+            for b in range(a + 1, len(pins2)):
+                dG = np.minimum(dG, seg_dist(Q, pins2[a], pins2[b])[0])
+        gc = np.mean(pins2, axis=0)
+        ang = np.arctan2(Q[:, 1] - gc[1], Q[:, 0] - gc[0])
+        wob = 0.9 * np.sin(3 * ang + hi) + 0.6 * np.sin(5 * ang + 2 * hi)
+        near_off = [np.min([np.linalg.norm(q - p) for p in pins2]) for q, c in hole_pts if c not in (5,)]
+        rg = 8.5
+        off_close = [d for d in near_off if d < 14]
+        if off_close:
+            rg = max(4.5, min(rg, min(off_close) - 2.6))
+        d_route, s_route, L = poly_dist(Q, route)
+        others = [(q, c) for q, c in hole_pts if c in (1, 3, 4, 11)]
+        Wd = np.full(len(Q), 19.0); Rr = np.full(len(Q), 38.0)
+        if others:
+            o_d, o_s, _ = poly_dist(np.array([q for q, c in others]), route)
+            for (q, c), dd, ss in zip(others, o_d, o_s):
+                Wd = np.minimum(Wd, dd - 2.5 + np.maximum(0, np.abs(s_route - ss) - 10) * 0.6)
+                if c in (1, 11):
+                    Rr = np.maximum(Rr, (dd + 9) - np.maximum(0, np.abs(s_route - ss) - 15) * 0.8)
+        Wd = np.maximum(Wd, 8.0)
+        par = ch["par"]
+        fw_start = 0 if par == 3 else min(100.0, max(35.0, L * 0.28))
+        fw_end = L - 12
+        corridor = (d_route < Rr) | (dG < rg + 24) | (np.linalg.norm(Q - tee, axis=1) < 26)
+        deep = (d_route < Rr + 14) & ~corridor
+        fair = (d_route < Wd) & (s_route > fw_start) & (s_route < fw_end) & (par > 3)
+        approach = (par == 3) & (d_route < 9) & (s_route > L - 40) & (s_route < L - 8)
+        green = dG < rg + wob
+        fringe = (dG < rg + wob + 2.4) & ~green
+        c = CLS[W_]
+        c[deep & (c == 0)] = 9
+        c[corridor & np.isin(c, (0, 9))] = 1
+        c[(fair | approach) & np.isin(c, (0, 9, 1))] = 2
+        c[fringe & np.isin(c, (0, 9, 1, 2))] = 8
+        c[green] = 3
+        # every tee box on the hole, oriented down the first leg
+        dirv = route[1] - route[0]; dirv /= np.linalg.norm(dirv); perp = np.array([-dirv[1], dirv[0]])
+        for tb in ch["teeBoxes"] + [ch["tee"]]:
+            rel = Q - xz(tb); al = rel @ dirv; sd_ = rel @ perp
+            c[(al > -9) & (al < 5) & (np.abs(sd_) < 5)] = 4
+        CLS[W_] = c
+        ch["greenR"] = rg
+        back = route[-2] - pin; back /= np.linalg.norm(back)
+        for sgn, deg in ((1, 64 + 9 * (hi % 3)), (-1, 76 - 7 * (hi % 2))):
+            a = math.radians(deg) * sgn
+            rot = np.array([back[0] * math.cos(a) - back[1] * math.sin(a), back[0] * math.sin(a) + back[1] * math.cos(a)])
+            far = max(np.dot(p - pin, rot) for p in pins2)
+            bunkers.append((pin + rot * (max(far, 0) + rg + 7), np.array([-rot[1], rot[0]]), 8.0, 4.2, False))
 
-# real bunkers where a ball lay in sand
-for q, c, k in rest_pts:
-    if c == 11:
-        bunkers.append((q, np.array([1.0, 0.0]), 7.5, 6.0, True))
-blockers = np.array([q for q, c, k in rest_pts if c != 11])
-for cen, axis, a, b, real in bunkers:
-    def inside(Q, cen=cen, axis=axis, a=a, b=b):
-        rel = Q - cen; u = rel @ axis; v = rel @ np.array([-axis[1], axis[0]])
-        return (u / a) ** 2 + (v / b) ** 2 < 1
-    if not real and (inside(blockers).any() or inside(roll_xz).any()):
-        continue
-    idx = near_tree.query_ball_point(cen, max(a, b) + 1)
-    if not idx:          # a bunker that falls off the edge of the ground grid
-        continue
-    m = inside(P[idx])
-    sel = np.array(idx, dtype=int)[m]
-    CLS[sel[np.isin(CLS[sel], (0, 1, 2, 8, 9))]] = 5
-
-# real penalty areas and boundary from the GKD
-stakes_red, stakes_white = [], []
-for poly in hazards:
-    p2 = np.array([xz(q) for q in poly])
-    lo = p2.min(0) - 2; hi_ = p2.max(0) + 2
-    W_ = np.where((P[:, 0] > lo[0]) & (P[:, 0] < hi_[0]) & (P[:, 1] > lo[1]) & (P[:, 1] < hi_[1]))[0]
-    m = inside_poly(P[W_], p2)
-    sel = W_[m]
-    CLS[sel[~np.isin(CLS[sel], (3, 4))]] = 6
-    ring = np.vstack([p2, p2[:1]])
-    for a, b in zip(ring[:-1], ring[1:]):
-        n = max(1, int(np.linalg.norm(b - a) // 9))
-        for t in range(n):
-            stakes_red.append(a + (b - a) * t / n)
-if oob is not None:
-    o2 = np.array([xz(q) for q in oob])
-    outside = ~inside_poly(P, o2)
-    CLS[outside & ~np.isin(CLS, (3, 4))] = 0
-    ring = np.vstack([o2, o2[:1]])
-    for a, b in zip(ring[:-1], ring[1:]):
-        n = max(1, int(np.linalg.norm(b - a) // 24))
-        for t in range(n):
-            stakes_white.append(a + (b - a) * t / n)
-
-# cart path through a concrete lie
-for hi, ch in enumerate(course_holes):
+    # real bunkers where a ball lay in sand
     for q, c, k in rest_pts:
-        if k == hi and c == 4:
-            route = ch["route"]
-            seg = int(np.argmin([seg_dist(q[None], a, b)[0][0] for a, b in zip(route[:-1], route[1:])]))
-            dv = route[seg + 1] - route[seg]; dv /= np.linalg.norm(dv)
-            dd, _ = seg_dist(P, q - dv * 140, q + dv * 140)
-            CLS[(dd < 1.8) & ~np.isin(CLS, (3, 4))] = 7
+        if c == 11:
+            bunkers.append((q, np.array([1.0, 0.0]), 7.5, 6.0, True))
+    blockers = np.array([q for q, c, k in rest_pts if c != 11])
+    for cen, axis, a, b, real in bunkers:
+        def inside(Q, cen=cen, axis=axis, a=a, b=b):
+            rel = Q - cen; u = rel @ axis; v = rel @ np.array([-axis[1], axis[0]])
+            return (u / a) ** 2 + (v / b) ** 2 < 1
+        if not real and (inside(blockers).any() or inside(roll_xz).any()):
+            continue
+        idx = near_tree.query_ball_point(cen, max(a, b) + 1)
+        if not idx:          # a bunker that falls off the edge of the ground grid
+            continue
+        m = inside(P[idx])
+        sel = np.array(idx, dtype=int)[m]
+        CLS[sel[np.isin(CLS[sel], (0, 1, 2, 8, 9))]] = 5
 
-code2cls = {1: 1, 2: 2, 3: 9, 4: 7, 5: 3, 18: 4, 11: 5}
-mism = 0
-for q, c, k in rest_pts:
-    want = code2cls.get(c)
-    if want is None:
-        continue
-    idx = near_tree.query_ball_point(q, 8.0)
-    if not idx:
-        continue
-    idx = np.array(idx); d = np.linalg.norm(P[idx] - q, axis=1)
-    here = CLS[idx[np.argmin(d)]]
-    if here != want and not (want == 2 and here == 8) and not (want == 3 and here == 8):
-        mism += 1
-        r = {1: 4.5, 2: 5.0, 9: 7.0, 7: 2.0, 3: 3.0, 4: 3.0, 5: 5.0}[want]
-        m = ((d < r) & ~np.isin(CLS[idx], (3, 4))) | (d < 1.5)
-        CLS[idx[m]] = want
+    # real penalty areas and boundary from the GKD
+    for poly in hazards:
+        p2 = np.array([xz(q) for q in poly])
+        lo = p2.min(0) - 2; hi_ = p2.max(0) + 2
+        W_ = np.where((P[:, 0] > lo[0]) & (P[:, 0] < hi_[0]) & (P[:, 1] > lo[1]) & (P[:, 1] < hi_[1]))[0]
+        m = inside_poly(P[W_], p2)
+        sel = W_[m]
+        CLS[sel[~np.isin(CLS[sel], (3, 4))]] = 6
+    if oob is not None:
+        o2 = np.array([xz(q) for q in oob])
+        outside = ~inside_poly(P, o2)
+        CLS[outside & ~np.isin(CLS, (3, 4))] = 0
+
+    # cart path through a concrete lie
+    for hi, ch in enumerate(course_holes):
+        for q, c, k in rest_pts:
+            if k == hi and c == 4:
+                route = ch["route"]
+                seg = int(np.argmin([seg_dist(q[None], a, b)[0][0] for a, b in zip(route[:-1], route[1:])]))
+                dv = route[seg + 1] - route[seg]; dv /= np.linalg.norm(dv)
+                a, b = q - dv * 140, q + dv * 140
+                lo = np.minimum(a, b) - 2; hi_ = np.maximum(a, b) + 2
+                W_ = np.where((P[:, 0] > lo[0]) & (P[:, 0] < hi_[0]) & (P[:, 1] > lo[1]) & (P[:, 1] < hi_[1]))[0]
+                dd, _ = seg_dist(P[W_], a, b)
+                sel = W_[dd < 1.8]
+                CLS[sel[~np.isin(CLS[sel], (3, 4))]] = 7
+
+    code2cls = {1: 1, 2: 2, 3: 9, 4: 7, 5: 3, 18: 4, 11: 5}
+    mism = 0
+    for q, c, k in rest_pts:
+        want = code2cls.get(c)
+        if want is None:
+            continue
+        idx = near_tree.query_ball_point(q, 8.0)
+        if not idx:
+            continue
+        idx = np.array(idx); d = np.linalg.norm(P[idx] - q, axis=1)
+        here = CLS[idx[np.argmin(d)]]
+        if here != want and not (want == 2 and here == 8) and not (want == 3 and here == 8):
+            mism += 1
+            r = {1: 4.5, 2: 5.0, 9: 7.0, 7: 2.0, 3: 3.0, 4: 3.0, 5: 5.0}[want]
+            m = ((d < r) & ~np.isin(CLS[idx], (3, 4))) | (d < 1.5)
+            CLS[idx[m]] = want
+    return CLS, mism
+
+
+near_tree = cKDTree(P)
+CLS, mism = approx_surfaces(P)
+stakes_red, stakes_white = [], []
+for poly, every, out in [(np.array([xz(q) for q in h]), 9, stakes_red) for h in hazards] + ([] if oob is None else [(np.array([xz(q) for q in oob]), 24, stakes_white)]):
+    ring = np.vstack([poly, poly[:1]])
+    for a, b in zip(ring[:-1], ring[1:]):
+        n = max(1, int(np.linalg.norm(b - a) // every))
+        for t in range(n):
+            out.append(a + (b - a) * t / n)
 print("lie mismatches painted:", mism)
 
 # ---------------------------------------------------------------- OpenStreetMap surfaces
@@ -850,25 +867,34 @@ PALETTE = {0: "#8E9F63", 1: "#6E9E48", 2: "#8BC756", 3: "#A6DB63", 4: "#93CC5A",
 
 
 def surface_texture():
-    """OSM shapes drawn crisply at about 1 m a pixel over the ground's own classes (rock, shore, penalty areas)."""
+    """The ground's surfaces at about 1 m a pixel: the approximated ones worked out again per pixel, rock, shore
+    and sea from the triangles (they follow the ground's slope), and OSM shapes drawn crisply over the top."""
     import shapely
     from PIL import Image, ImageDraw
     rgb = lambda h: tuple(int(h[i:i + 2], 16) for i in (1, 3, 5))
     res = max(1.0, max(x1 - x0, z1 - z0) / 4000.0)   # metres per pixel; stays within 4096 px for phones
     ss = 2                                             # drawn at twice that, then averaged down for clean edges
     Wp, Hp = int(math.ceil((x1 - x0) / res)), int(math.ceil((z1 - z0) / res))
-    # base layer: each pixel takes its triangle's class; course surfaces OSM now owns show as plain ground
-    X = x0 + (np.arange(Wp) + 0.5) * res; Z = z0 + (np.arange(Hp) + 0.5) * res
+    # base layer, at the drawing scale: each sample's own approximated surface, except where its triangle is rock,
+    # shore or sea; course surfaces OSM now owns show as plain ground
+    W2, H2, k = Wp * ss, Hp * ss, ss / res
+    X = x0 + (np.arange(W2) + 0.5) / k; Z = z0 + (np.arange(H2) + 0.5) / k
     fx = np.clip((X - x0) / CELL, 0, nx - 1.0001); fz = np.clip((Z - z0) / CELL, 0, nz - 1.0001)
     i = fx.astype(int)[None, :]; j = fz.astype(int)[:, None]
     up = (fx - np.floor(fx))[None, :] + (fz - np.floor(fz))[:, None] > 1
     tri = (j * (nx - 1) + i) * 2 + up
-    base = CLS[tri]
+    PX = np.stack(np.meshgrid(X, Z), -1).reshape(-1, 2)
+    base = np.where(np.isin(CLS[tri], (10, 11, 12)), CLS[tri], approx_surfaces(PX)[0].reshape(H2, W2))
     base = np.where(osm_owned[tri] & np.isin(base, (1, 2, 3, 4, 5, 7, 8, 13, 14)), 0, base)
     lut = np.array([rgb(PALETTE.get(k, PALETTE[0])) for k in range(16)], dtype=np.uint8)
-    img = Image.fromarray(lut[base]).resize((Wp * ss, Hp * ss), Image.NEAREST)
-    A = np.asarray(img).copy()
-    W2, H2, k = Wp * ss, Hp * ss, ss / res
+    A0 = lut[base].astype(np.float32)
+    # approximated fairways and tees mown in diagonal stripes (OSM fairways get theirs along each fairway below)
+    band = (np.floor((X[None, :] * 0.62 + Z[:, None] * 0.78) / 11) % 2).astype(bool)
+    A0[np.isin(base, (2, 4))] *= np.where(band, 1.06, 0.95)[np.isin(base, (2, 4))][:, None]
+    A0 = np.clip(A0, 0, 255).astype(np.uint8)
+    if OSM_L is None:
+        return encode(A0, Wp, Hp, res, False)
+    A = A0
 
     def mask(geom):
         """Even-odd fill of every ring, so holes come out right."""
@@ -923,14 +949,21 @@ def surface_texture():
     fill(L["water"].buffer(0.8), "#3A7FA6"); fill(L["water"], PALETTE[13])
     fill(L["bunker"].buffer(0.6), "#C7B686"); fill(L["bunker"], PALETTE[5])
     fill(L["building"].buffer(0.5), "#8E7A66"); fill(L["building"], PALETTE[14])
-    out = Image.fromarray(A).resize((Wp, Hp), Image.BOX)
+    return encode(A, Wp, Hp, res, True)
+
+
+def encode(A, Wp, Hp, res, osm):
+    from PIL import Image
+    out = Image.fromarray(A)
+    if out.size != (Wp, Hp):
+        out = out.resize((Wp, Hp), Image.BOX)
     buf = io.BytesIO(); out.save(buf, "PNG", optimize=True)
     data = buf.getvalue()
-    print(f"surface texture {Wp}x{Hp} at {res:.2f} m/px, {len(data) // 1024} KB")
-    return {"src": "data:image/png;base64," + base64.b64encode(data).decode(), "w": round(Wp * res, 3), "h": round(Hp * res, 3)}
+    print(f"surface texture {Wp}x{Hp} at {res:.2f} m/px{' with OSM' if osm else ''}, {len(data) // 1024} KB")
+    return {"src": "data:image/png;base64," + base64.b64encode(data).decode(), "w": round(Wp * res, 3), "h": round(Hp * res, 3), "osm": osm}
 
 
-TEX = surface_texture() if OSM_L is not None else None
+TEX = surface_texture()
 
 
 # ---------------------------------------------------------------- pack

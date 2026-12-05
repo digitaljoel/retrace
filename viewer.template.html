@@ -392,6 +392,9 @@ try { renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true }); }
 catch (err) { document.body.insertAdjacentHTML('beforeend', '<div class="fallback">This view needs WebGL, which this browser has turned off.</div>'); throw err; }
 renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
 renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.shadowMap.autoUpdate = false;   // redrawn only when the sun's patch of ground moves (fitSunShadow)
 stage.appendChild(renderer.domElement);
 const labelRenderer = new CSS2DRenderer();
 labelRenderer.setSize(innerWidth, innerHeight);
@@ -407,10 +410,43 @@ controls.enableDamping = true; controls.dampingFactor = 0.08;
 controls.maxPolarAngle = Math.PI * 0.55; controls.minDistance = 3; controls.maxDistance = 12000;
 controls.screenSpacePanning = false;
 controls.zoomToCursor = true;
-const hemi = new THREE.HemisphereLight(0xe2efff, 0x5a4a33, 1.05);
-const sun = new THREE.DirectionalLight(0xfff0d8, 1.75);
-sun.position.set(-420, 640, 300);
-scene.add(hemi, sun);
+// a low afternoon sun (about 22 degrees up) and a soft sky fill, so slopes and bumps read by their shading
+const hemi = new THREE.HemisphereLight(0xe2efff, 0x5a4a33, 0.55);
+const sun = new THREE.DirectionalLight(0xfff0d8, 2.6);
+const SUN_DIR = new THREE.Vector3(-420, 208, 300).normalize();
+sun.castShadow = true;
+{ const n = Math.min(4096, renderer.capabilities.maxTextureSize); sun.shadow.mapSize.set(n, n); }
+scene.add(hemi, sun, sun.target);
+// The shadow map covers a square of ground around what's being looked at, sized to the view. Its size steps in
+// fixed ratios and its centre snaps to whole shadow texels, so shadows hold still while the camera moves and the
+// map is redrawn only when the square actually changes.
+const SUN_RIGHT = new THREE.Vector3().crossVectors(SUN_DIR, new THREE.Vector3(0, 1, 0)).normalize();
+const SUN_UP = new THREE.Vector3().crossVectors(SUN_RIGHT, SUN_DIR).normalize();
+let sunHalf = 0, sunKey = '';
+const _sc = new THREE.Vector3();
+function fitSunShadow(dist) {
+  const half = Math.pow(2, Math.round(Math.log2(THREE.MathUtils.clamp(dist * 1.6, 150, 2400)) * 4) / 4);
+  const texel = (2 * half) / sun.shadow.mapSize.x;
+  const t = controls.target;
+  const a = Math.round(t.dot(SUN_RIGHT) / texel) * texel, b = Math.round(t.dot(SUN_UP) / texel) * texel, d = t.dot(SUN_DIR);
+  const key = `${half}|${a}|${b}`;
+  if (key === sunKey) return;
+  sunKey = key;
+  _sc.copy(SUN_RIGHT).multiplyScalar(a).addScaledVector(SUN_UP, b).addScaledVector(SUN_DIR, d);
+  const back = half + 800;
+  sun.target.position.copy(_sc); sun.target.updateMatrixWorld();
+  sun.position.copy(_sc).addScaledVector(SUN_DIR, back);
+  const cam = sun.shadow.camera;
+  if (half !== sunHalf) {
+    sunHalf = half;
+    cam.left = -half; cam.right = half; cam.bottom = -half; cam.top = half; cam.near = 1; cam.far = back * 2;
+    cam.updateProjectionMatrix();
+    sun.shadow.normalBias = texel * 1.2;
+    sun.shadow.bias = -0.0004;
+    sun.shadow.radius = 2;
+  }
+  renderer.shadowMap.needsUpdate = true;
+}
 
 // ---------------------------------------------------------------- terrain
 const T = DATA.terrain;
@@ -446,7 +482,7 @@ const seaSide = new THREE.MeshLambertMaterial({ color: '#2C6F8E', side: THREE.Do
   const tex = T.tex, uv = tex ? new Float32Array(cells * 12) : null;
   let q = 0;
   const tri = (cls, i, j, t, cx, cz, ax, ay, az, bx, by, bz, qx, qy, qz) => {
-    let f = 0.965 + hash(i, j, t) * 0.07;
+    let f = 0.985 + hash(i, j, t) * 0.03;
     if (tex) {
       // the surface comes from the texture; each facet just shades it a touch, for the low-poly look
       c.setRGB(f, f, f);
@@ -483,7 +519,9 @@ const seaSide = new THREE.MeshLambertMaterial({ color: '#2C6F8E', side: THREE.Do
     map.anisotropy = renderer.capabilities.getMaxAnisotropy();
     groundMat.map = map;
   }
-  scene.add(new THREE.Mesh(g, groundMat));
+  const ground = new THREE.Mesh(g, groundMat);
+  ground.castShadow = ground.receiveShadow = true;   // hills shade the ground behind them
+  scene.add(ground);
   let minH = Infinity; for (const h of H) minH = Math.min(minH, h);
   const baseY = minH - 28, sk = [];
   const edge = pts => { for (let k = 0; k < pts.length - 1; k++) { const [ax, ay, az] = pts[k], [bx, by, bz] = pts[k + 1]; sk.push(ax, ay, az, bx, by, bz, ax, baseY, az, bx, by, bz, bx, baseY, bz, ax, baseY, az); } };
@@ -499,12 +537,14 @@ const seaSide = new THREE.MeshLambertMaterial({ color: '#2C6F8E', side: THREE.Do
   const sg = new THREE.BufferGeometry();
   sg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(sk), 3));
   sg.computeVertexNormals();
-  scene.add(new THREE.Mesh(sg, new THREE.MeshLambertMaterial({ color: '#6E5038', side: THREE.DoubleSide, flatShading: true })));
+  const walls = new THREE.Mesh(sg, new THREE.MeshLambertMaterial({ color: '#6E5038', side: THREE.DoubleSide, flatShading: true }));
+  walls.castShadow = true;
+  scene.add(walls);
   if (T.sea != null) {
     // the ocean: a surface at sea level over the whole model, and water walls on its sides
     const X0 = T.x0 - 0.3, X1 = T.x0 + (NX - 1) * CELL + 0.3, Z0 = T.z0 - 0.3, Z1 = T.z0 + (NZ - 1) * CELL + 0.3, y = T.sea, b = baseY - 0.3;
     const top = new THREE.PlaneGeometry(X1 - X0, Z1 - Z0); top.rotateX(-Math.PI / 2); top.translate((X0 + X1) / 2, y, (Z0 + Z1) / 2);
-    scene.add(new THREE.Mesh(top, seaMat));
+    const seaTop = new THREE.Mesh(top, seaMat); seaTop.receiveShadow = true; scene.add(seaTop);
     const w = [];
     for (const [ax, az, bx, bz] of [[X0, Z0, X1, Z0], [X1, Z0, X1, Z1], [X1, Z1, X0, Z1], [X0, Z1, X0, Z0]]) w.push(ax, y, az, bx, y, bz, ax, b, az, bx, y, bz, bx, b, bz, ax, b, az);
     const wg = new THREE.BufferGeometry(); wg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(w), 3)); wg.computeVertexNormals();
@@ -542,7 +582,9 @@ const seaSide = new THREE.MeshLambertMaterial({ color: '#2C6F8E', side: THREE.Do
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
   g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
   g.computeVertexNormals();
-  scene.add(new THREE.Mesh(g, new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true, side: THREE.DoubleSide })));
+  const houses = new THREE.Mesh(g, new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true, side: THREE.DoubleSide }));
+  houses.castShadow = houses.receiveShadow = true;
+  scene.add(houses);
 })();
 
 // ---------------------------------------------------------------- trees and stakes
@@ -557,7 +599,7 @@ const seaSide = new THREE.MeshLambertMaterial({ color: '#2C6F8E', side: THREE.Do
   const bark = new THREE.MeshLambertMaterial({ color: '#6B4B30', flatShading: true });
   const m = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(), p = new THREE.Vector3(), c = new THREE.Color(), up = new THREE.Vector3(0, 1, 0);
   let np = 0, nb = 0; for (let k = 0; k < n; k++) (kind[k] ? nb++ : np++);
-  const mk = (geo, mat, cnt) => { const im = new THREE.InstancedMesh(geo, mat, cnt); scene.add(im); return im; };
+  const mk = (geo, mat, cnt) => { const im = new THREE.InstancedMesh(geo, mat, cnt); im.castShadow = im.receiveShadow = true; scene.add(im); return im; };
   const pc = mk(cone, leaf, np), pt = mk(trunk, bark, np), bc = mk(crown, leaf, nb), bt = mk(trunk, bark, nb);
   let ip = 0, ib = 0;
   for (let k = 0; k < n; k++) {
@@ -997,7 +1039,7 @@ function renderScorecardState() {
         ? `<b>Real ground.</b> Elevation from ${T.credit}, lined up to GSPro’s course and fitted to the recorded ball heights. `
         : `<b>Real ground.</b> Elevation from ${T.credit || 'public NOAA/USGS lidar'}, lined up to GSPro’s course to within a few centimetres. `)
       : '<b>Sample render.</b> The ground is a placeholder shaped to recorded ball heights. ') +
-    (T.tex ? `Fairways, greens, tees, bunkers, water, paths and buildings © ${osm} contributors. ` : 'Fairway and green shapes are approximations. ') +
+    (T.tex && T.tex.osm !== false ? `Fairways, greens, tees, bunkers, water, paths and buildings © ${osm} contributors. ` : 'Fairway and green shapes are approximations. ') +
     (C.gkd === false
       ? 'Shots and scores come from currentRound.dat. Without the course’s GreenKeeper file, pins are worked out from each shot’s distance to the hole and tees from where each hole was started. '
       : 'Shots and scores come from currentRound.dat; tees, pins, aim lines, penalty areas and the boundary from the course’s GreenKeeper file. ') +
@@ -1005,7 +1047,7 @@ function renderScorecardState() {
     (DATA.buildings && DATA.buildings.items.length ? (DATA.buildings.measured ? 'Buildings use mapped outlines, with heights measured from the lidar where it shows them; their shapes are simplified. ' : 'Buildings use mapped outlines at estimated heights. ') : '') +
     'Club names are inferred from GSPro’s club numbers.';
 }
-if (T.tex) document.body.insertAdjacentHTML('beforeend', '<div class="attrib">Map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors · elevation ' + (T.credit || 'NOAA/USGS') + (DATA.trees.credit && !DATA.trees.credit.includes('lidar') ? ' · trees ' + DATA.trees.credit : '') + '</div>');
+if (T.tex && T.tex.osm !== false) document.body.insertAdjacentHTML('beforeend', '<div class="attrib">Map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors · elevation ' + (T.credit || 'NOAA/USGS') + (DATA.trees.credit && !DATA.trees.credit.includes('lidar') ? ' · trees ' + DATA.trees.credit : '') + '</div>');
 const PLAYED = (() => {
   const m = /^(\d{4})-(\d\d)-(\d\d)$/.exec(DATA.playedDay || '');
   const d = m ? new Date(+m[1], m[2] - 1, +m[3]) : DATA.played ? new Date(DATA.played) : null;
@@ -1265,8 +1307,8 @@ function isDark() { const t = document.documentElement.getAttribute('data-theme'
 function applyTheme() {
   scene.fog.color.set(getComputedStyle(document.documentElement).getPropertyValue('--fog').trim() || '#D6E2DC');
   const dark = isDark();
-  hemi.color.set(dark ? '#7F9CC4' : '#E2EFFF'); hemi.groundColor.set(dark ? '#1C241E' : '#5A4A33'); hemi.intensity = dark ? 0.62 : 1.05;
-  sun.color.set(dark ? '#C9D6FF' : '#FFF0D8'); sun.intensity = dark ? 0.62 : 1.75;
+  hemi.color.set(dark ? '#7F9CC4' : '#E2EFFF'); hemi.groundColor.set(dark ? '#1C241E' : '#5A4A33'); hemi.intensity = dark ? 0.5 : 0.55;
+  sun.color.set(dark ? '#C9D6FF' : '#FFF0D8'); sun.intensity = dark ? 0.9 : 2.6;
   seaMat.color.set(dark ? '#24627E' : '#3A93B8'); seaSide.color.set(dark ? '#1A4A60' : '#2C6F8E');
 }
 // a light/dark switch on the hole card; the choice is remembered in this browser
@@ -2148,6 +2190,7 @@ function frame(now) {
   const flagScale = THREE.MathUtils.clamp(dist / 230, 0.3, 1);
   for (const ch of C.holes) ch.flagGroup.scale.setScalar(flagScale);
   fitNearPlane(dist);
+  fitSunShadow(dist);
   scene.fog.near = Math.max(dist * 1.4, 250); scene.fog.far = dist * 4.2 + 600;
   const jolt = shakeOffset(now);
   if (jolt) camera.position.add(jolt);
