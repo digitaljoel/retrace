@@ -36,7 +36,8 @@ gkd = json.load(open(GKD, encoding="utf-8-sig")) if GKD != "-" and os.path.exist
 OOB_COORDS = ((gkd or {}).get("pOOB") or {}).get("coords") or []
 HAZARDS = [hz["coords"] for hz in (gkd or {}).get("Hazards") or [] if len(hz.get("coords") or []) >= 3]
 YD = 1.0936133
-LIE = {18: "Tee", 1: "Rough", 2: "Fairway", 3: "Deep rough", 4: "Cart path", 5: "Green", 11: "Bunker"}
+# StartingSurface / EndingSurface index GSPro's TVG<name> physics materials; 15 is water
+LIE = {18: "Tee", 1: "Rough", 2: "Fairway", 3: "Deep rough", 4: "Cart path", 5: "Green", 11: "Bunker", 15: "Water"}
 MAT = {"TVGfairway": "Fairway", "TVGrough": "Rough", "TVGdeeprough": "Deep rough",
        "TVGgreen": "Green", "TVGconcrete": "Cart path", "TVGsand": "Bunker"}
 STD_TEES = ("Black", "Blue", "Yellow", "White", "Red", "Junior", "Green")
@@ -968,11 +969,13 @@ TEX = surface_texture()
 
 def in_water(it):
     """Whether a shot that ended in a penalty area went in the water: its end lies on mapped water (or a few
-    metres short of it, as the edges are traced from imagery), below the sea, or GSPro's landing material says
-    water. GSPro's penalty rows don't say whether the penalty area was water."""
+    metres short of it, as the edges are traced from imagery), below the sea, or GSPro's ending surface (15)
+    or landing material (TVGwater) says water."""
+    if it.get("toCode") == 15:   # GSPro's own ending surface: water
+        return True
     if not it.get("pen") or it.get("ob"):
         return False
-    if "water" in str(it["tdLie"]).lower():   # where GSPro names the water it landed in
+    if "water" in str(it["tdLie"]).lower():   # landed in it: GSPro's TVGwater material
         return True
     e = xz(it["end"])
     if SEA is not None and it["end"][1] < SEA + 0.5:
