@@ -1346,6 +1346,9 @@ $('b-play').addEventListener('click', () => {
 const AUTO_LOOK = 1900, AUTO_LINGER = 1800;   // ms to take in the next hole before it starts, and the last before moving on
 function setAutoplay(a) {
   if (autoplay) clearTimeout(autoplay.timer);
+  // autoplay shrinks the hole card and shot list out of the way, and puts back what it changed when it stops
+  if (a && !autoplay) { miniBeforeAuto = { hole: mini.hole, shots: mini.shots }; setMini({ hole: true, shots: true }, 'auto'); }
+  else if (!a && autoplay && miniBeforeAuto) { const back = miniBeforeAuto; miniBeforeAuto = null; setMini(back, 'auto'); }
   autoplay = a;
   $('b-auto').setAttribute('aria-pressed', String(!!a));
   $('b-auto').querySelector('span').textContent = a ? 'Stop' : 'Autoplay';
@@ -1388,22 +1391,28 @@ addEventListener('keydown', e => {
 // each card has a corner button that shrinks it (M does all three); the choice is remembered in this browser
 const MINI_CARDS = { hole: '.hole-card', shots: '.shots', sc: '.scorecard' };
 const mini = { hole: false, shots: false, sc: false };
-function setMini(next, save = true) {
+let miniBeforeAuto = null;   // the cards' sizes before autoplay compacted them
+// how: 'user' (a button or M: remembered, and the camera re-frames), 'load' (restored), 'auto' (autoplay; not remembered)
+function setMini(next, how = 'user') {
+  const save = how === 'user';
+  // a card the viewer resizes during autoplay stays as they left it
+  if (save && miniBeforeAuto) for (const k of Object.keys(next)) delete miniBeforeAuto[k];
   Object.assign(mini, next);
   for (const [k, sel] of Object.entries(MINI_CARDS)) {
     document.querySelector(sel).classList.toggle('mini', mini[k]);
     const b = document.querySelector(`.mini-btn[data-mini="${k}"]`);
     b.setAttribute('aria-pressed', String(mini[k]));
   }
-  if (save) try { localStorage.setItem('retrace-mini', JSON.stringify(mini)); } catch (e) { /* not remembered, still switched */ }
+  if (save) try { localStorage.setItem('retrace-mini', JSON.stringify({ ...mini, ...(miniBeforeAuto || {}) })); } catch (e) { /* not remembered, still switched */ }
   updateViewOffset();
-  if (!save) return;   // restored on load, before the rest of the page is set up
+  if (how === 'load') return;   // before the rest of the page is set up
   placeReelUi();
+  if (!save) return;
   // re-frame for the room the cards now leave, unless the viewer or a replay is steering the camera
   if (!anim && !cameraIsYours) flyTo(state.all ? overviewView() : holeView(state.hole), 600);
 }
 document.querySelectorAll('.mini-btn').forEach(b => b.addEventListener('click', () => setMini({ [b.dataset.mini]: !mini[b.dataset.mini] })));
-try { const saved = JSON.parse(localStorage.getItem('retrace-mini') || 'null'); if (saved) setMini({ hole: !!saved.hole, shots: !!saved.shots, sc: !!saved.sc }, false); } catch (e) { /* storage unavailable: full cards */ }
+try { const saved = JSON.parse(localStorage.getItem('retrace-mini') || 'null'); if (saved) setMini({ hole: !!saved.hole, shots: !!saved.shots, sc: !!saved.sc }, 'load'); } catch (e) { /* storage unavailable: full cards */ }
 
 // ---------------------------------------------------------------- theme
 function isDark() { const t = document.documentElement.getAttribute('data-theme'); return t === 'dark' || (t !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches); }

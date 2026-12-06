@@ -410,17 +410,31 @@ def tri_sample(Hg, X, Z):
     return np.where(u + v <= 1, h00 + u * (h10 - h00) + v * (h01 - h00), h11 + (1 - u) * (h01 - h11) + (1 - v) * (h10 - h11))
 
 
-def fit_to_samples(H, iters, fade):
-    # pull the surface onto every recorded ground point, fading the correction out with distance
-    for _ in range(iters):
+def fit_to_samples(H, iters, fade, blur=0):
+    # pull the surface onto every recorded ground point, fading the correction out with distance; blur (cells)
+    # spreads each correction over its neighbourhood, so a coarse surface bends instead of growing a bump per point
+    for k in range(iters):
         res = S[:, 2] - tri_sample(H, S[:, 0], S[:, 1])
         rl = griddata(S[:, :2], res, pts, method="linear").reshape(nz, nx)
         rn = griddata(S[:, :2], res, pts, method="nearest").reshape(nz, nx)
-        H = H + np.where(np.isnan(rl), rn, rl) * (1 - smoothstep(fade[0], fade[1], D))
+        corr = np.where(np.isnan(rl), rn, rl)
+        b = blur * (iters - 1 - k) / max(iters - 1, 1)   # coarse first, then fine, so the points are still met
+        if b > 0.3:
+            corr = gaussian_filter(corr, b)
+        H = H + corr * (1 - smoothstep(fade[0], fade[1], D))
     return H
 
 
-H = fit_to_samples(H, 3, (2.5, 18)) if DEM else fit_to_samples(H, 4, (8, 70))
+# lidar meets GSPro's ground to centimetres and only needs a nudge right at each point; coarse worldwide tiles
+# (5 m cells over 30 m radar, roofs and canopy included) miss by metres, so they're bent smoothly over a wider area
+COARSE = False
+if DEM:
+    miss = np.abs(S[:, 2] - tri_sample(H, S[:, 0], S[:, 1]))
+    COARSE = float(np.median(miss)) > 0.35
+    print(f"elevation vs GSPro ground points: median miss {np.median(miss):.2f} m, 90% under {np.percentile(miss, 90):.2f} m"
+          + ("; coarse, so fitted smoothly" if COARSE else ""))
+FIT = ((8, 60), 6, 8 / CELL) if COARSE else ((2.5, 18), 3, 0) if DEM else ((8, 70), 4, 0)
+H = fit_to_samples(H, FIT[1], FIT[0], FIT[2])
 FC = np.array(flight_cons) if flight_cons else np.zeros((0, 3))
 for _ in range(4):
     # keep the ground at least 1 m under airborne flight, touching only the cells right under it,
@@ -437,7 +451,7 @@ for _ in range(4):
         i = int(round((fx_ - x0) / CELL)); j = int(round((fz_ - z0) / CELL))
         sl = (slice(max(j - 1, 0), j + 2), slice(max(i - 1, 0), i + 2))
         H[sl] = np.minimum(H[sl], fy_ - (0.4 if DEM else 1.2))
-    H = fit_to_samples(H, 2, (2.5, 18) if DEM else (4, 40))
+    H = fit_to_samples(H, 2, (2.5, 18) if DEM and not COARSE else (4, 40))
 RP = np.array([(q[0], q[1]) for q, c, k in rest_pts])
 rest_y = []
 for p in players:
