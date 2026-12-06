@@ -381,7 +381,7 @@ def main():
         tops |= (S == ndi.maximum_filter(S, footprint=fp)) & (S >= lo) & (S < hi)
     tops &= S >= a.min_height
     lab, n = ndi.label(tops)
-    cy, cx = np.array(ndi.center_of_mass(tops, lab, range(1, n + 1))).T
+    cy, cx = np.array(ndi.center_of_mass(tops, lab, range(1, n + 1))).reshape(-1, 2).T   # none over open water
     # crowns: canopy cells drain to the nearest-uphill treetop (watershed on inverted canopy height)
     markers = np.zeros(S.shape, np.int32); markers[np.round(cy).astype(int), np.round(cx).astype(int)] = np.arange(1, n + 1)
     canopy = S >= 1.5
@@ -421,8 +421,11 @@ def main():
             px, py = (e_ - box[0]) / res, h - (n_ - box[1]) / res
             d.ellipse([px - r_, py - r_, px + r_, py + r_], outline=(255, 120, 40) if k_ else (255, 255, 255))
         im.save(a.preview)
-    print(f"{out['n']:,} trees: height median {np.median(ht):.1f} m (90% under {np.percentile(ht, 90):.1f} m), "
-          f"crown radius median {np.median(rt):.1f} m; {int(kind.sum())} columnar")
+    if out["n"]:
+        print(f"{out['n']:,} trees: height median {np.median(ht):.1f} m (90% under {np.percentile(ht, 90):.1f} m), "
+              f"crown radius median {np.median(rt):.1f} m; {int(kind.sum())} columnar")
+    else:
+        print("no trees found")
     print("wrote", a.out)
 
 
