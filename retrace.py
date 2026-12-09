@@ -762,9 +762,14 @@ def cmd_watch(cfg, a):
         return 0
     log.info("watching %s", round_file(cfg))
     watcher = Watcher(cfg)
+    last_check = time.time()
     while True:
         try:
             watcher.tick()
+            updating, last_check = update_when_idle(cfg, last_check)
+            if updating:
+                lock.close()   # the installer starts the new watcher
+                return 0
         except Exception:
             log.exception("watcher error; carrying on")
         time.sleep(POLL_SECONDS)
@@ -997,16 +1002,25 @@ def installed_version():
         return None
 
 
-def newest_version():
-    """(sha, one-line description) of the newest Retrace on GitHub. Raises RuntimeError."""
+def newest_version(tries=3):
+    """(sha, one-line description) of the newest Retrace on GitHub. Raises RuntimeError.
+    Asks about the branch rather than its newest commit, which makes GitHub work out the whole diff and can time out
+    (422 "The request is taking too long to generate", seen 2026-12-08); a hiccup is tried again."""
     import urllib.request
-    reply = json.loads(http(urllib.request.Request(f"https://api.github.com/repos/{GITHUB_REPO}/commits/{UPDATE_BRANCH}",
-                                                   headers={"Accept": "application/vnd.github+json", "User-Agent": "retrace"}),
-                            "ask GitHub for the newest Retrace", timeout=30))
+    for attempt in range(tries):
+        try:
+            reply = json.loads(http(urllib.request.Request(f"https://api.github.com/repos/{GITHUB_REPO}/branches/{UPDATE_BRANCH}",
+                                                           headers={"Accept": "application/vnd.github+json", "User-Agent": "retrace"}),
+                                    "ask GitHub for the newest Retrace", timeout=30))
+            break
+        except RuntimeError:
+            if attempt == tries - 1:
+                raise
+            time.sleep(10 * (attempt + 1))
     try:
-        info = reply["commit"]
-        return reply["sha"], f"{reply['sha'][:7]}, {info['committer']['date'][:10]}: {info['message'].splitlines()[0]}"
-    except (KeyError, TypeError, IndexError):
+        c = reply["commit"]; info = c["commit"]
+        return c["sha"], f"{c['sha'][:7]}, {info['committer']['date'][:10]}: {info['message'].splitlines()[0]}"
+    except (KeyError, TypeError, IndexError, ValueError):
         raise RuntimeError("GitHub's answer about the newest Retrace didn't make sense")
 
 
@@ -1050,9 +1064,28 @@ def cmd_update(cfg, a):
 
 
 UPDATE_RETRY_HOURS = 24   # an update that didn't take isn't tried again for this long, so a failing one can't loop
+UPDATE_CHECK_HOURS = 1    # while the watcher runs, how often it looks again (between rounds only)
 
 
-def update_on_start(cfg):
+def update_when_idle(cfg, last_check):
+    """Look for a newer Retrace again once an hour while GSPro is idle (no round written to for idle_minutes), so a
+    check that failed at sign-in, or a newer Retrace published while the PC is on, still gets installed, but never
+    mid-round. Returns (started an update, when this last checked)."""
+    if time.time() - last_check < UPDATE_CHECK_HOURS * 3600:
+        return False, last_check
+    try:
+        if time.time() - round_file(cfg).stat().st_mtime < cfg["idle_minutes"] * 60:
+            return False, last_check
+    except OSError:
+        pass
+    try:
+        return update_on_start(cfg, quiet=True), time.time()
+    except Exception:
+        log.exception("couldn't check for a newer Retrace; carrying on with this one")
+        return False, time.time()
+
+
+def update_on_start(cfg, quiet=False):
     """When the watcher starts: if GitHub has a newer Retrace, install it with no window, in the background. The
     installer stops this watcher and starts the new one (or this one again, if the install fails). Returns True
     if an update was started, so the watcher should stop now."""
@@ -1068,8 +1101,9 @@ def update_on_start(cfg):
     state = load_state(cfg)
     tried = state.get("update_tried") or {}
     if tried.get("sha") == sha and time.time() - tried.get("time", 0) < UPDATE_RETRY_HOURS * 3600:
-        log.info("Retrace %s is out, but installing it didn't work earlier (see %s); it's tried again within a day",
-                 sha[:7], output_dir(cfg) / "update.log")
+        if not quiet:   # said once at start, not every hour
+            log.info("Retrace %s is out, but installing it didn't work earlier (see %s); it's tried again within a day",
+                     sha[:7], output_dir(cfg) / "update.log")
         return False
     state["update_tried"] = {"sha": sha, "time": time.time()}
     save_state(cfg, state)
