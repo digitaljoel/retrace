@@ -71,6 +71,9 @@ Only the settings you change need to be in it, for example:
   "idle_minutes": 45,
   "locations": {
     "Some_Course_GSP": "40.1608,-111.5121"
+  },
+  "clubs": {
+    "9": "4 hybrid"
   }
 }
 ```
@@ -87,11 +90,18 @@ Only the settings you change need to be in it, for example:
 | `download_early` | Download a new course's map and elevation while its round is played | `true` |
 | `auto_update` | When the watcher starts, install a newer Retrace from GitHub if there is one | `true` |
 | `locations` | Latitude and longitude for courses whose course file has none or the wrong one, by course key | none |
+| `clubs` | Names to show for GSPro's club numbers, by number (see below) | GSPro's usual bag |
 
 It's JSON, so text goes in double quotes, and on/off settings are `true` or `false`. In folder paths, use forward
 slashes (`D:/gspro/...`) or doubled backslashes (`D:\\gspro\\...`); a single backslash breaks the file. After
 changing it, restart the watcher: run **Install.bat** again, or sign out of Windows and back in. Your settings
 survive updates.
+
+GSPro's round file records each shot's club only as a number. Retrace names them in GSPro's bag order: 0 driver,
+1–6 the 2, 3, 4, 5, 7 and 9 woods, 7–12 the 2 to 7 hybrids, 13–21 the 1 to 9 irons, 22–25 the pitching, gap, sand
+and lob wedges, and 26 the putter. If a page shows the wrong name for a club, or "Club 9" for one it doesn't know,
+open a shot hit with it: its details show its "Club #". Then name it, for example `retrace.py set club.9 "4 hybrid"`
+(an empty name removes it), and rebuild the round with `retrace.py build <round number>`.
 
 ## How it knows a round is over
 

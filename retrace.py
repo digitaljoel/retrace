@@ -38,6 +38,7 @@ DEFAULTS = {
     "min_holes": 9,
     "download_early": True, # get a course's map and elevation while its round is played, at the lowest priority
     "locations": {},        # course key -> "lat,lon", for a course whose file doesn't say where it is
+    "clubs": {},            # GSPro club number -> the name to show for it, e.g. "9": "4 hybrid"
     "auto_update": True,    # install a newer Retrace from GitHub when the watcher starts
 }
 POLL_SECONDS = 5
@@ -69,6 +70,7 @@ def load_config():
               isinstance(value, str))
         if not ok:
             kind = ("true or false" if isinstance(want, bool) else "a whole number, with no quotes" if isinstance(want, int) else
+                    'club numbers and names in double quotes, between { and }, like { "9": "4 hybrid" }' if key == "clubs" else
                     'course keys and "lat,lon" text, between { and }' if isinstance(want, dict) else "text in double quotes")
             raise ConfigError(f'{CONFIG}: "{key}" is {json.dumps(value)}, but it should be {kind}.')
     cfg.update(raw)
@@ -474,6 +476,8 @@ def viewer_args(cfg, source, course_key, out, date=None):
     args = [script_python(), str(HERE / "make_viewer.py"), "--round", str(source), "--out", str(out)]
     if date:
         args += ["--date", date]
+    if cfg["clubs"]:
+        args += ["--clubs", json.dumps(cfg["clubs"])]
     course = courses_dir(cfg) / str(course_key)
     if course.is_dir():
         args += ["--course", str(course)]
@@ -905,8 +909,19 @@ def cmd_set(cfg, a):
     raw = load_config_file()
     if a.key.startswith("location."):
         raw.setdefault("locations", {})[a.key[len("location."):]] = a.value
-    elif a.key not in DEFAULTS or a.key == "locations":
-        print("unknown setting:", a.key, "\nsettings:", ", ".join(k for k in DEFAULTS if k != "locations"), "or location.<CourseKey>")
+    elif a.key.startswith("club."):
+        number = a.key[len("club."):]
+        if not number.isdigit():
+            print("club.<number> takes GSPro's club number, e.g.: retrace.py set club.9 \"4 hybrid\"")
+            return 1
+        clubs = raw.setdefault("clubs", {})
+        if a.value:
+            clubs[str(int(number))] = a.value
+        else:
+            clubs.pop(str(int(number)), None)
+    elif a.key not in DEFAULTS or a.key in ("locations", "clubs"):
+        print("unknown setting:", a.key, "\nsettings:", ", ".join(k for k in DEFAULTS if k not in ("locations", "clubs")),
+              "location.<CourseKey> or club.<number>")
         return 1
     elif isinstance(DEFAULTS[a.key], bool):
         if a.value.lower() not in ("on", "off", "true", "false", "yes", "no", "1", "0"):

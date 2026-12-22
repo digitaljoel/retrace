@@ -453,8 +453,13 @@ const strokeColor = n => PALETTE[(n - 1) % PALETTE.length];
 const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const $ = id => document.getElementById(id);
 const v3 = a => new THREE.Vector3(a[0], a[1], a[2]);
-const CLUBS = { 0: 'Driver', 2: '3 wood', 17: '5 iron', 18: '6 iron', 19: '7 iron', 20: '8 iron', 21: '9 iron', 22: 'Pitching wedge', 23: 'Gap wedge', 24: 'Sand wedge', 25: 'Lob wedge', 26: 'Putter' };
-const clubName = c => CLUBS[c] || `Club ${c}`;
+// GSPro's club numbers, in its bag order: driver, woods, hybrids, irons, wedges, putter.
+// config.json's "clubs" setting renames any of them, and those names come in as DATA.clubNames.
+const CLUBS = { 0: 'Driver', 1: '2 wood', 2: '3 wood', 3: '4 wood', 4: '5 wood', 5: '7 wood', 6: '9 wood',
+  7: '2 hybrid', 8: '3 hybrid', 9: '4 hybrid', 10: '5 hybrid', 11: '6 hybrid', 12: '7 hybrid',
+  13: '1 iron', 14: '2 iron', 15: '3 iron', 16: '4 iron', 17: '5 iron', 18: '6 iron', 19: '7 iron', 20: '8 iron', 21: '9 iron',
+  22: 'Pitching wedge', 23: 'Gap wedge', 24: 'Sand wedge', 25: 'Lob wedge', 26: 'Putter' };
+const clubName = c => (DATA.clubNames && DATA.clubNames[c]) || CLUBS[c] || `Club ${c}`;
 const SCORE_NAMES = { '-3': 'Albatross', '-2': 'Eagle', '-1': 'Birdie', '0': 'Par', '1': 'Bogey', '2': 'Double bogey', '3': 'Triple bogey' };
 const scoreName = d => SCORE_NAMES[d] || `+${d}`;
 const toPar = d => (d === 0 ? 'E' : d > 0 ? `+${d}` : `${d}`);
@@ -1126,7 +1131,7 @@ function renderScorecardState() {
       : 'Shots and scores come from currentRound.dat; tees, pins, aim lines, penalty areas and the boundary from the course’s GreenKeeper file. ') +
     (DATA.trees.source === 'lidar' ? `Trees are found in ${DATA.trees.credit || 'the lidar point cloud'} (position, height and crown size; shapes are a guess). ` : 'Trees are placeholders. ') +
     (DATA.buildings && DATA.buildings.items.length ? (DATA.buildings.measured ? 'Buildings use mapped outlines, with heights measured from the lidar where it shows them; their shapes are simplified. ' : 'Buildings use mapped outlines at estimated heights. ') : '') +
-    'Club names are inferred from GSPro’s club numbers.';
+    (DATA.clubNames && Object.keys(DATA.clubNames).length ? 'Club names come from GSPro’s club numbers and your settings.' : 'Club names are inferred from GSPro’s club numbers.');
 }
 if (T.tex && T.tex.osm !== false) document.body.insertAdjacentHTML('beforeend', '<div class="attrib">Map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors · elevation ' + (T.credit || 'NOAA/USGS') + (DATA.trees.credit && !DATA.trees.credit.includes('lidar') ? ' · trees ' + DATA.trees.credit : '') + '</div>');
 const PLAYED = (() => {

@@ -36,6 +36,7 @@ ap.add_argument("--trees", help="real trees from lidar_trees.py")
 ap.add_argument("--buildings", help="measured building heights from lidar_trees.py")
 ap.add_argument("--terrain-credit", help="where the elevation came from, for the page's credits")
 ap.add_argument("--trees-credit", help="where the trees came from, for the page's credits")
+ap.add_argument("--clubs", help='names for GSPro\'s club numbers, as JSON, e.g. {"9": "4 hybrid"}')
 a = ap.parse_args()
 
 gkd, imgs = "-", "-"
@@ -63,6 +64,9 @@ if subprocess.run([sys.executable, os.path.join(here, "build_round.py"), a.round
     sys.exit(1)
 data = open(tmp, encoding="utf-8").read()
 meta = json.loads(data)
+if a.clubs:
+    meta["clubNames"] = {str(k): str(v) for k, v in json.loads(a.clubs).items()}
+    data = json.dumps(meta, separators=(",", ":"))
 out = a.out or os.path.join(here, f"{meta['course']['key'].replace('_GSP', '').lower()}-round-{meta['roundId']}.html")
 tpl = open(os.path.join(here, "viewer.template.html"), encoding="utf-8").read()
 # a complete page (doctype, UTF-8, viewport) so it opens straight from disk or from a Cloud Storage bucket
