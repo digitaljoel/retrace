@@ -1,6 +1,6 @@
 <meta charset="utf-8">
 <!-- raise this when pages already built should get the new viewer too (make_index.py sees to it) -->
-<meta name="retrace-viewer" content="1">
+<meta name="retrace-viewer" content="2">
 <title>Retrace</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -306,6 +306,8 @@ button { font: inherit; color: inherit; }
 @keyframes ace-fade { 0%, 90% { opacity: 1; } 100% { opacity: 0; } }
 .ring-tag { position: absolute; left: 0; top: 0; transform: translate(6px, -50%); white-space: nowrap; font: 700 10px/1 var(--f-body); letter-spacing: 0.06em; color: #10160F; background: #FFFFFF; padding: 3px 5px; border-radius: 4px; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.3); }
 .cheer.hot { color: #FFFFFF; background: linear-gradient(180deg, #FF9A3D, #E3361F); text-shadow: 0 1px 0 rgba(0, 0, 0, 0.25); }
+/* everyone's ball in the air at once: each wears its player's color */
+.ballmk.ghost { width: 11px; height: 11px; z-index: 99990 !important; box-shadow: 0 0 0 3px var(--c), 0 0 0 4px rgba(0, 0, 0, 0.45), 0 0 16px 6px var(--c); }
 .ballmk.hot { background: #FFF6D6; box-shadow: 0 0 0 2px #FF8A00, 0 0 16px 7px rgba(255, 120, 0, 0.9), 0 0 34px 14px rgba(255, 60, 0, 0.45); }
 @media (prefers-reduced-motion: reduce) { .cheer { animation: none; } }
 .fallback { position: fixed; inset: 0; display: grid; place-items: center; padding: 24px; text-align: center; font: 500 14px/1.5 var(--f-body); }
@@ -426,10 +428,11 @@ button { font: inherit; color: inherit; }
     <button class="btn icon" id="b-next" aria-label="Next hole" title="Next hole (→)"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 3 5 5-5 5"/></svg></button>
     <button class="btn" id="b-all" aria-pressed="false" aria-label="All holes"><svg class="mini-only" viewBox="0 0 16 16" fill="currentColor"><rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/></svg><span>All holes</span></button>
     <button class="btn" id="b-play" title="Replay this hole (Space)"><svg viewBox="0 0 16 16" fill="currentColor"><path d="M4 2.8v10.4c0 .5.6.8 1 .5l8-5.2a.6.6 0 0 0 0-1L5 2.3c-.4-.3-1 0-1 .5Z"/></svg><svg class="i-stop" viewBox="0 0 16 16" fill="currentColor"><rect x="3.5" y="3.5" width="9" height="9" rx="1.5"/></svg><span>Replay hole</span></button>
+    <button class="btn" id="b-together" aria-pressed="false" hidden title="Replay everyone's first shot at once, then everyone's second, and so on (T)"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M2 13C3 7 6 4 10 3.6M2 13c2-4 5-5.6 9-5.4M2 13c3-2 6-2 9-.6"/><g fill="currentColor" stroke="none"><circle cx="12.4" cy="3.4" r="1.7"/><circle cx="13.2" cy="7.9" r="1.7"/><circle cx="13" cy="13" r="1.7"/></g></svg><span>Together</span></button>
     <button class="btn" id="b-auto" aria-pressed="false" title="Play every hole from here to the end of the round"><svg viewBox="0 0 16 16" fill="currentColor"><path d="M2 3.2v9.6c0 .5.5.8.9.5L8 9.9v2.9c0 .5.5.8.9.5l6-4.8a.6.6 0 0 0 0-1l-6-4.8c-.4-.3-.9 0-.9.5v2.9L2.9 2.7c-.4-.3-.9 0-.9.5Z"/></svg><svg class="i-stop" viewBox="0 0 16 16" fill="currentColor"><rect x="3.5" y="3.5" width="9" height="9" rx="1.5"/></svg><span>Autoplay</span></button>
   </div>
   <div class="seg" id="who" role="group" aria-label="Player"></div>
-  <div class="kbd">← → hole · P player · A all holes · Space replay · M compact · drag to orbit · right-drag to move · scroll to zoom</div>
+  <div class="kbd">← → hole · P player · A all holes · Space replay · T together · M compact · drag to orbit · right-drag to move · scroll to zoom</div>
 </section>
 
 <aside class="card shots" aria-label="Shots">
@@ -934,6 +937,26 @@ function timeline(it) {
   for (const r of it.roll) { if (r[3] > times[times.length - 1] + 1e-4) { pts.push(v3(r)); times.push(r[3]); } }
   return { pts, times, total: times[times.length - 1] };
 }
+// GSPro records how many auto-putts it took and the first one's length, but not where a miss stopped. So that's a guess:
+// just past the hole and a little to one side, about a tenth of the putt's length away (2 to 6 feet), closer each time.
+function puttStops(from, pin, n, seed) {
+  const stops = [], d = horiz(from, pin), along = d > 0.01 ? new THREE.Vector3().subVectors(pin, from).setY(0).normalize() : new THREE.Vector3(1, 0, 0);
+  const side = new THREE.Vector3(-along.z, 0, along.x).multiplyScalar(seed % 2 ? 1 : -1);
+  const leave = Math.min(THREE.MathUtils.clamp(d * 0.1, 2 / FT, 6 / FT), d * 0.5);
+  for (let k = 1; k < n; k++) {
+    // a three-putt's first one is left farther out, on the near side
+    const r = leave * (n - k), a = k < n - 1 ? 2.5 : 0.7;
+    stops.push(pin.clone().addScaledVector(along, Math.min(r, d * 0.6) * Math.cos(a)).addScaledVector(side, Math.min(r, d * 0.6) * Math.sin(a)));
+  }
+  return [...stops, pin.clone()];
+}
+// seconds of replay a putt takes to roll its path (before the replay's speed-up)
+const puttSecs = P => THREE.MathUtils.clamp(1.1 + P.reduce((a, p, k) => a + (k ? horiz(p, P[k - 1]) : 0), 0) * 0.28, 1.1, 5);
+function rollPutt(it, t, b) {
+  const P = it.puttPath, u = Math.min(1, t / puttSecs(P)), f = (1 - (1 - u) * (1 - u)) * (P.length - 1), k = Math.min(P.length - 2, Math.floor(f));
+  b.position.copy(P[k]).lerp(P[k + 1], f - k); b.visible = true;
+  return u >= 1;
+}
 PL.forEach((pl, pi) => {
   pl.holes.forEach((h, hi) => {
     if (!h) return;
@@ -986,12 +1009,17 @@ PL.forEach((pl, pi) => {
         h.puttDrawn = true;
         const putts = h.items.filter(x => x.kind === 'putt');
         const a = onGround(lastRest, 0.2), b = onGround(ch.pinV, 0.2);
-        // follow the green's surface rather than a straight chord over it
-        const steps = Math.max(2, Math.ceil(horiz(a, b) / 0.75)), path = [];
-        for (let k = 0; k <= steps; k++) { const q = a.clone().lerp(b, k / steps); q.y = groundY(q.x, q.z) + 0.2; path.push(q); }
-        it.lines = { putt: makeLine(path, { color: '#FFFFFF', width: 2, dashed: true, dash: 0.7, gap: 0.6, order: 3 }) };
-        it.puttPath = path;
-        h.group.add(it.lines.putt);
+        // each putt gets its own roll, so the ball drops on the stroke that holed it
+        const stops = puttStops(a, b, putts.length, pi * 7 + hi);
+        putts.forEach((x, n) => {
+          const from = n ? stops[n - 1] : a, to = stops[n];
+          // follow the green's surface rather than a straight chord over it
+          const steps = Math.max(2, Math.ceil(horiz(from, to) / 0.75)), path = [];
+          for (let k = 0; k <= steps; k++) { const q = from.clone().lerp(to, k / steps); q.y = groundY(q.x, q.z) + 0.2; path.push(q); }
+          x.lines = { putt: makeLine(path, { color: '#FFFFFF', width: 2, dashed: true, dash: 0.7, gap: 0.6, order: 3 }) };
+          x.puttPath = path; x.dropsIn = n === putts.length - 1;
+          h.group.add(x.lines.putt);
+        });
         it.restObj = label(css('anchor', `<span class="tag putt">${putts.length} putt${putts.length > 1 ? 's' : ''}</span>`), a.clone().lerp(b, 0.5));
         h.labels.push(it.restObj);
         // GSPro records the first auto-putt's length; older rounds don't, so it's measured to the pin
@@ -1001,9 +1029,7 @@ PL.forEach((pl, pi) => {
     // the stroke that finished a birdie-or-better hole gets the score's celebration
     if (h.complete && h.strokes < ch.par) {
       const rev = [...h.items].reverse();
-      let last = rev.find(x => (x.kind === 'shot' || x.kind === 'putt') && x.holed) || rev.find(x => x.kind === 'shot' || x.kind === 'putt');
-      // auto-putts replay as one step (the first, which carries the line), so the score rides on that one
-      if (last && last.kind === 'putt' && !last.lines) last = h.items.find(x => x.kind === 'putt' && x.lines) || last;
+      const last = rev.find(x => (x.kind === 'shot' || x.kind === 'putt') && x.holed) || rev.find(x => x.kind === 'shot' || x.kind === 'putt');
       if (last) { last.score = scoreKind(h.strokes, ch.par); if (last.score.kind === 'ace' && last.stiff) last.stiff.chip = 'Ace'; }
     }
   });
@@ -1015,7 +1041,7 @@ const shown = () => (state.who === 'both' ? PL.map((_, i) => i) : [state.who]);
 let anim = null, afterReplay = null, cameraIsYours = false, autoplay = null;
 const ball = label(css('ballmk'), new THREE.Vector3()); ball.visible = false;
 // the ball's shadow on the ground, straight below it: the clearest cue to where the ball is and how high
-const ballShadow = (() => {
+const makeShadow = () => {
   const c = document.createElement('canvas'); c.width = c.height = 64;
   const g = c.getContext('2d'), r = g.createRadialGradient(32, 32, 0, 32, 32, 32);
   r.addColorStop(0, 'rgba(0,0,0,0.9)'); r.addColorStop(0.45, 'rgba(0,0,0,0.65)'); r.addColorStop(1, 'rgba(0,0,0,0)');
@@ -1023,8 +1049,15 @@ const ballShadow = (() => {
   const m = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.MeshBasicMaterial({ color: '#000000', map: new THREE.CanvasTexture(c), transparent: true, depthWrite: false, depthTest: false }));
   m.rotation.x = -Math.PI / 2; m.renderOrder = 5; m.visible = false; scene.add(m);
   return m;
-})();
-function placeBallShadow() {
+};
+const ballShadow = makeShadow();
+// one more ball per player, for replaying everyone's shots at once
+const ghosts = PL.length < 2 ? [] : PL.map((_, pi) => {
+  const b = label(css('ballmk ghost', '', { '--c': PCOL[pi % PCOL.length] }), new THREE.Vector3()); b.visible = false;
+  return { ball: b, shadow: makeShadow() };
+});
+function hideBalls() { ball.visible = false; for (const g of ghosts) g.ball.visible = false; }
+function placeBallShadow(ball, ballShadow) {
   if (!ball.visible) { ballShadow.visible = false; ball.element.classList.remove('hot'); return; }
   const p = ball.position, g = groundY(p.x, p.z), h = Math.max(0, p.y - g);
   ballShadow.position.set(p.x, g + 0.08, p.z);
@@ -1079,7 +1112,7 @@ function setVisibility() {
     for (const s of ch.tees) for (const b of s.boxes) b.visible = s.pis.some(pi => on.includes(pi));
   });
   holeLabels.forEach(o => (o.visible = state.all));
-  ball.visible = !!anim;
+  ball.visible = !!anim && !anim.waves;
 }
 // a pole is its round's color; rounds sharing one each get a band of it, until one of them is playing
 function paintPole(f, it) {
@@ -1312,7 +1345,8 @@ function renderScorecardState() {
       : 'Shots and scores come from currentRound.dat; tees, pins, aim lines, penalty areas and the boundary from the course’s GreenKeeper file. ') +
     (DATA.trees.source === 'lidar' ? `Trees are found in ${DATA.trees.credit || 'the lidar point cloud'} (position, height and crown size; shapes are a guess). ` : 'Trees are placeholders. ') +
     (DATA.buildings && DATA.buildings.items.length ? (DATA.buildings.measured ? 'Buildings use mapped outlines, with heights measured from the lidar where it shows them; their shapes are simplified. ' : 'Buildings use mapped outlines at estimated heights. ') : '') +
-    (DATA.clubNames && Object.keys(DATA.clubNames).length ? 'Club names come from GSPro’s club numbers and your settings.' : 'Club names are inferred from GSPro’s club numbers.');
+    (DATA.clubNames && Object.keys(DATA.clubNames).length ? 'Club names come from GSPro’s club numbers and your settings.' : 'Club names are inferred from GSPro’s club numbers.') +
+    ' GSPro doesn’t record where a missed auto-putt stopped, so that’s a guess.';
 }
 if (T.tex && T.tex.osm !== false) document.body.insertAdjacentHTML('beforeend', '<div class="attrib">Map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors · elevation ' + (T.credit || 'NOAA/USGS') + (DATA.trees.credit && !DATA.trees.credit.includes('lidar') ? ' · trees ' + DATA.trees.credit : '') + '</div>');
 const PLAYED = COMPARE ? `${ROUNDS.length} rounds` : dayOf(DATA, { year: 'numeric', month: 'short', day: 'numeric' });
@@ -1352,6 +1386,7 @@ function renderHoleCard() {
   }
   $('b-all').setAttribute('aria-pressed', String(state.all));
   $('b-play').disabled = state.all;
+  $('b-together').hidden = state.who !== 'both' || PL.length < 2;
   renderScorecardState();
 }
 function metric(k, v) { return `<div><span class="k">${k}</span><span class="v">${v}</span></div>`; }
@@ -1385,7 +1420,7 @@ function itemRow(pi, hi, it) {
   const btn = li.querySelector('button');
   const pc = it.kind === 'penalty' ? '#E0442E' : it.kind === 'shot' ? colorOf(it) : '#8A958E';
   btn.style.setProperty('--pc', pc.toUpperCase() === '#FFFFFF' ? '#8A958E' : pc);
-  it.rowEl = btn;
+  if (it.kind === 'putt') h.items.forEach(x => { if (x.kind === 'putt') x.rowEl = btn; }); else it.rowEl = btn;
   btn.addEventListener('click', () => selectItem(pi, hi, it.k, true));
   return li;
 }
@@ -1426,13 +1461,13 @@ function renderList() {
       list.appendChild(itemRow(pi, state.hole, it));
     });
   }
-  if (anim) markPlaying(anim.queue[anim.i]);
+  if (anim) markPlaying(anim.waves ? inTheAir() : anim.queue[anim.i]);
 }
 
 // ---------------------------------------------------------------- actions
 function revealAll(it) { if (!it.lines) return; for (const l of Object.values(it.lines)) { l.geometry.instanceCount = Infinity; l.visible = true; } const on = !state.all; if (it.restObj) it.restObj.visible = on; if (it.landObj) it.landObj.visible = on; }
 function hideForPlay(it) { if (!it.lines) return; for (const l of Object.values(it.lines)) l.visible = false; if (it.restObj) it.restObj.visible = false; if (it.landObj) it.landObj.visible = false; }
-function stopAnim() { afterReplay = null; if (!anim) return; anim.queue.forEach(revealAll); anim = null; ball.visible = false; setPlayLabel(); markPlaying(null); }
+function stopAnim() { afterReplay = null; if (!anim) return; anim.queue.forEach(revealAll); anim = null; hideBalls(); setPlayLabel(); markPlaying(null); }
 // mode 'hole' replays a whole hole from the hole view; 'shot' replays one shot from its own view
 function play(queue, mode = 'hole') {
   stopAnim();
@@ -1442,8 +1477,12 @@ function play(queue, mode = 'hole') {
   ball.visible = true; setPlayLabel();
 }
 function markPlaying(it) {
-  aimAt(it || pickedShot());
+  // several at once when everyone plays together: then no one flag stands out
+  const many = Array.isArray(it) ? it : null;
+  if (many) it = many[0];
+  aimAt(many && many.length > 1 ? null : it || pickedShot());
   document.querySelectorAll('#s-list .row.playing').forEach(r => r.classList.remove('playing'));
+  if (many) many.forEach(x => x.rowEl && x.rowEl.isConnected && x.rowEl.classList.add('playing'));
   if (!it || !it.rowEl || !it.rowEl.isConnected) return;
   it.rowEl.classList.add('playing');
   const list = $('s-list'), r = it.rowEl.getBoundingClientRect(), L = list.getBoundingClientRect();
@@ -1520,7 +1559,7 @@ $('b-all').addEventListener('click', () => (state.all ? goHole(state.hole) : goA
 function honorOrder(hi) {
   const lanes = shown().filter(pi => PL[pi].holes[hi]).map(pi => ({ h: PL[pi].holes[hi], pin: holeOf(pi, hi).pinV, items: PL[pi].holes[hi].items.filter(i => i.lines), k: 0 }));
   const q = [];
-  const away = l => { const it = l.items[l.k]; return it.start ? horiz(v3(it.start), l.pin) : it.kind === 'putt' ? l.h.puttFromM : Infinity; };   // a drop goes with the shot before it
+  const away = l => { const it = l.items[l.k]; return it.start ? horiz(v3(it.start), l.pin) : it.puttPath ? horiz(it.puttPath[0], l.pin) : Infinity; };   // a drop goes with the shot before it
   for (;;) {
     const left = lanes.filter(l => l.k < l.items.length);
     if (!left.length) return q;
@@ -1540,7 +1579,7 @@ $('b-play').addEventListener('click', () => {
   if (anim) { stopAnim(); return; }
   if (state.all) return;
   state.selected = null; dimOthers(); renderList();
-  play(holeQueue(state.hole), 'hole');
+  playHole(state.hole);
 });
 // Autoplay replays each hole in turn, from this one to the end of the round. Moving the camera doesn't stop it;
 // choosing a hole, shot or player, or pressing Stop, does.
@@ -1561,7 +1600,7 @@ function autoplayFrom(hi) {
   a.busy = true; goHole(hi, { fly: false }); a.busy = false;
   flyTo(holeView(hi), 1400);
   a.timer = setTimeout(() => {
-    play(holeQueue(hi), 'hole');
+    playHole(hi);
     anim.onDone = () => { a.timer = setTimeout(() => autoplayFrom(hi + 1), AUTO_LINGER); };
   }, AUTO_LOOK);
 }
@@ -1578,6 +1617,7 @@ addEventListener('keydown', e => {
   if (e.key === 'ArrowRight') { e.preventDefault(); $('b-next').click(); }
   else if (e.key === 'ArrowLeft') { e.preventDefault(); $('b-prev').click(); }
   else if (e.key === 'a' || e.key === 'A') $('b-all').click();
+  else if ((e.key === 't' || e.key === 'T') && !e.metaKey && !e.ctrlKey && !e.altKey && !$('b-together').hidden) $('b-together').click();
   else if ((e.key === 'm' || e.key === 'M') && !e.metaKey && !e.ctrlKey && !e.altKey) { const all = Object.values(mini).every(Boolean); setMini({ hole: !all, shots: !all, sc: !all }); }
   else if ((e.key === 'p' || e.key === 'P') && PL.length > 1) { const opts = [...PL.map((_, i) => i), 'both']; setWho(opts[(opts.indexOf(state.who) + 1) % opts.length]); }
   else if (e.key === ' ' && e.target === document.body) { e.preventDefault(); $('b-play').click(); }
@@ -1892,15 +1932,17 @@ function splashFx(at, now) {
     dispose() { scene.remove(pts, plume); geo.dispose(); mat.dispose(); plume.material.dispose(); },
   }, shockFx(at, now, 0.05, '#FFFFFF', 0.018), shockFx(at, now, 0.3, '#E4F4FF', 0.026), shockFx(at, now, 0.6, '#CFEAFA', 0.034)];
 }
-function splash(it, now) {
+function splash(it, now, b = ball) {
   const e = v3(it.end), at = new THREE.Vector3(e.x, Math.max(groundY(e.x, e.z), T.sea ?? -Infinity, e.y), e.z);
   if (reduceMotion) fx.push(shockFx(at, now, 0, '#FFFFFF', 0.08));
   else fx.push(...splashFx(at, now));
-  ball.visible = false;
+  b.visible = false;
 }
 // embers shed by the ball for as long as a bomb drive is in the air
 function trailFx(it, now) {
-  return sparkTrail(v => v.copy(ball.position), () => !!anim && anim.queue[anim.i] === it && anim.t < it.flightT, ['#FFE08A', '#FF9A3D', '#FF5B2B'], now, { wait: 0 });
+  const lane = anim && anim.waves ? anim.waves[anim.i].find(l => l.items.includes(it)) : null, b = lane ? lane.ball : ball;
+  const flying = () => (lane ? !!anim && !!anim.waves && lane.items[lane.k] === it && lane.t < it.flightT : !!anim && anim.queue[anim.i] === it && anim.t < it.flightT);
+  return sparkTrail(v => v.copy(b.position), flying, ['#FFE08A', '#FF9A3D', '#FF5B2B'], now, { wait: 0 });
 }
 function launchBomb(it, now) {
   const tee = onGround(v3(it.start), 0.1);
@@ -2219,21 +2261,120 @@ function nextItem(now, hold) {
 }
 function finishAnim(now) {
   const wasGreen = anim.cam === 'green', auto = anim.auto, mode = anim.mode, done = anim.onDone;
-  anim = null; ball.visible = false; setPlayLabel(); markPlaying(null);
+  anim = null; hideBalls(); setPlayLabel(); markPlaying(null);
   if (done) done();
   // after a whole-hole replay, linger on the green, then pull back to the hole
   if (mode === 'hole' && auto && !autoplay) afterReplay = { at: now + (wasGreen ? 1800 : 900) };
 }
+// a shot as it stands t seconds in: ball b on its way, and its line drawn up to there
+function drawFlight(it, t, b) {
+  const { pts, times } = it.tl;
+  let seg = 0; while (seg < times.length - 2 && times[seg + 1] < t) seg++;
+  const f = Math.min(1, Math.max(0, (t - times[seg]) / Math.max(1e-6, times[seg + 1] - times[seg])));
+  b.position.copy(pts[seg]).lerp(pts[seg + 1], f);
+  b.element.classList.toggle('hot', !!it.bomb && t < it.flightT);
+  const nFlight = it.flight.length > 1 ? it.flight.length - 1 : 0;
+  const flightSegs = Math.min(nFlight, seg + 1);
+  for (const name of ['flight', 'halo', 'track']) { const l = it.lines[name]; if (!l) continue; l.visible = true; l.geometry.instanceCount = flightSegs; }
+  if (it.lines.roll) { const rs = Math.max(0, seg + 1 - nFlight); it.lines.roll.visible = rs > 0; it.lines.roll.geometry.instanceCount = rs; }
+  if (t >= it.flightT && it.landObj) it.landObj.visible = true;
+}
+// ---------------------------------------------------------------- everyone at once
+// Each turn is one stroke number: everyone's first shot together, then everyone's second. Someone taking a penalty stroke
+// just drops that turn, and a mulligan is followed by the shot that replaced it. A turn ends when its last ball stops.
+let together = false;
+try { together = localStorage.getItem('retrace-together') === '1'; } catch (e) { /* storage unavailable: one at a time */ }
+const canTogether = () => state.who === 'both' && PL.length > 1;
+function playHole(hi) {
+  const queue = holeQueue(hi);
+  play(queue, 'hole');
+  if (!together || !canTogether()) return;
+  const strokes = [...new Set(queue.map(it => it.stroke))].sort((a, b) => a - b);
+  anim.waves = strokes.map(n => shown().map(pi => ({ ball: ghosts[pi].ball, items: queue.filter(it => it.p === pi && it.stroke === n), k: 0, t: 0, on: -1 })).filter(l => l.items.length));
+  hideBalls();
+}
+const inTheAir = () => anim.waves[anim.i].map(l => l.items[l.k]).filter(Boolean);
+const pathOf = it => (it.tl ? it.tl.pts : it.puttPath || (it.drop ? [v3(it.drop)] : []));
+// from behind and to the side of all of a turn's shots, with every one of them (or only how they come down) in frame
+function turnView(wave, hi, finish) {
+  const items = wave.flatMap(l => l.items), pts = [], from = new THREE.Vector3(), to = new THREE.Vector3();
+  for (const it of items) {
+    const P = pathOf(it); if (!P.length) continue;
+    from.add(P[0]); to.add(P[P.length - 1]);
+    if (finish) pts.push(P[P.length - 1], ...(it.flight || []).filter((_, k) => k > it.flight.length * 0.72).map(v3)); else P.forEach((p, k) => { if (k % 3 === 0 || k === P.length - 1) pts.push(p); });
+    const pin = holeOf(it.p, hi).pinV;
+    if (finish || horiz(P[P.length - 1], pin) < 40) pts.push(pin);
+  }
+  if (!pts.length) return holeView(hi);
+  const back = from.sub(to).setY(0), ch = holeOf(shown()[0], hi);
+  if (back.lengthSq() < 1) back.subVectors(ch.teeV, ch.pinV).setY(0);
+  const mid = new THREE.Box3().setFromPoints(pts).getCenter(new THREE.Vector3());
+  for (const [dx, dz] of [[14, 0], [-14, 0], [0, 14], [0, -14]]) pts.push(new THREE.Vector3(mid.x + dx, mid.y, mid.z + dz));   // never closer than this
+  return viewFor(pts, sideDir(hi, back.normalize(), 14), finish ? 34 : 24);
+}
+function stepTogether(now, dt) {
+  const wave = anim.waves[anim.i], hi = wave[0].items[0].h;
+  if (anim.started !== anim.i) {
+    anim.started = anim.i; anim.cam = 'base'; anim.hold = 0;
+    for (const l of wave) { const P = pathOf(l.items[0]); if (P.length && !l.items[0].drop) { l.ball.position.copy(P[0]); l.ball.visible = true; } }
+    markPlaying(inTheAir());
+    if (anim.auto) { flyTo(turnView(wave, hi), 900); anim.holdUntil = now + 950; return; }
+  }
+  let flying = 0, closing = true;
+  for (const l of wave) {
+    const it = l.items[l.k]; if (!it) continue;
+    flying++;
+    if (l.on !== l.k) { l.on = l.k; l.t = 0; if (it.bomb) launchBomb(it, now); }
+    l.t += dt * SPEED * (anim.speed || 1);
+    let done;
+    if (it.tl) {
+      l.ball.visible = true; drawFlight(it, l.t, l.ball);
+      done = l.t >= it.tl.total;
+      if (l.t < it.flightT * 0.6) closing = false;
+    } else if (it.puttPath) {   // GSPro's auto-putts, rolled in along their line
+      done = rollPutt(it, l.t, l.ball);
+    } else done = l.t > 1.2;
+    if (!done) continue;
+    revealAll(it); l.ball.visible = it.kind === 'putt' && !it.dropsIn;   // a miss waits by the hole for the next turn
+    if (it.water) splash(it, now, l.ball);
+    const hold = it.water ? 1300 : it.score ? scoreFx(it, now) : it.stiff && celebrate(it, now) ? 2600 : 0;
+    anim.hold = Math.max(anim.hold, now + hold);
+    l.k++;
+    markPlaying(inTheAir());
+  }
+  if (!flying) {
+    if (anim.i + 1 < anim.waves.length) { anim.i++; anim.holdUntil = Math.max(anim.hold, now + 900); }
+    else anim.doneAt = Math.max(anim.hold, now + 700);
+    return;
+  }
+  // approaches: once they're all on their way down, watch them come in to the green
+  if (anim.auto && anim.cam === 'base' && closing) {
+    const items = wave.flatMap(l => l.items).filter(it => it.tl);
+    const far = items.some(it => horiz(it.tl.pts[0], holeOf(it.p, hi).pinV) > 60), near = items.length && items.every(it => horiz(v3(it.end), holeOf(it.p, hi).pinV) < 45);
+    if (far && near) { flyTo(turnView(wave, hi, true), 1200); anim.cam = 'green'; }
+  }
+}
+function setTogether(on) {
+  together = on;
+  $('b-together').setAttribute('aria-pressed', String(on));
+  try { localStorage.setItem('retrace-together', on ? '1' : '0'); } catch (e) { /* not remembered, still switched */ }
+  // a hole that's already playing starts over the new way
+  if (!anim || anim.mode !== 'hole') return;
+  if (autoplay) { clearTimeout(autoplay.timer); autoplayFrom(state.hole); } else playHole(state.hole);
+}
+$('b-together').addEventListener('click', () => setTogether(!together));
+$('b-together').setAttribute('aria-pressed', String(together));
 function stepAnim(now) {
   if (!anim) return;
   const dt = Math.min(0.25, (now - anim.last) / 1000); anim.last = now;
   if (anim.doneAt) { if (now >= anim.doneAt) finishAnim(now); return; }
   if (now < anim.holdUntil) return;
+  if (anim.waves) { stepTogether(now, dt); return; }
   const it = anim.queue[anim.i];
   if (anim.started !== anim.i) {
     anim.started = anim.i; anim.t = 0;
     if (it.tl) { ball.position.copy(it.tl.pts[0]); ball.visible = true; }   // a splash hides the ball
-    else if (anim.mode === 'reel' && it.puttPath) { ball.position.copy(it.puttPath[0]); ball.visible = true; }
+    else if (it.puttPath) { ball.position.copy(it.puttPath[0]); ball.visible = true; }
     markPlaying(it);
     if (direct(it, true)) { anim.holdUntil = now + 700; return; }
   }
@@ -2242,34 +2383,21 @@ function stepAnim(now) {
   const t = anim.t;
   const fxOn = anim.mode !== 'reel' || anim.fx;
   if (!it.tl) {
-    if (anim.mode === 'reel' && it.puttPath) {
-      // on the reel an auto-putt rolls in along its line, slowing as it gets to the hole
-      const u = Math.min(1, t / (anim.puttDur || 2.5)), e = 1 - (1 - u) * (1 - u), P = it.puttPath;
-      const f = e * (P.length - 1), k = Math.min(P.length - 2, Math.floor(f));
-      ball.position.copy(P[k]).lerp(P[k + 1], f - k);
-      if (u < 1) return;
-      ball.visible = false;
+    if (it.puttPath) {
+      if (!rollPutt(it, t, ball)) return;
+      ball.visible = !it.dropsIn;   // a miss waits by the hole for the next one
       revealAll(it);
       if (anim.cheer && !it.score) fx.push(cheerFx(onGround(holeOf(it.p, it.h).pinV, 1), { label: anim.cheer }, PCOL[it.p % PCOL.length], now));
-      nextItem(now, (fxOn && it.score && scoreFx(it, now)) || (anim.cheer ? 2200 : 600));
+      nextItem(now, (fxOn && it.score && scoreFx(it, now)) || (anim.cheer ? 2200 : it.dropsIn ? 600 : 350));
       return;
     }
     if (t > 1.2) { revealAll(it); nextItem(now, (it.score && scoreFx(it, now)) || 300); }
     return;
   }
-  const { pts, times, total } = it.tl;
-  let seg = 0; while (seg < times.length - 2 && times[seg + 1] < t) seg++;
-  const f = Math.min(1, Math.max(0, (t - times[seg]) / Math.max(1e-6, times[seg + 1] - times[seg])));
-  ball.position.copy(pts[seg]).lerp(pts[seg + 1], f);
-  ball.element.classList.toggle('hot', !!it.bomb && t < it.flightT);
+  drawFlight(it, t, ball);
   if (anim.chase && anim.auto) chaseCam(it, dt);
-  const nFlight = it.flight.length > 1 ? it.flight.length - 1 : 0;
-  const flightSegs = Math.min(nFlight, seg + 1);
-  for (const name of ['flight', 'halo', 'track']) { const l = it.lines[name]; if (!l) continue; l.visible = true; l.geometry.instanceCount = flightSegs; }
-  if (it.lines.roll) { const rs = Math.max(0, seg + 1 - nFlight); it.lines.roll.visible = rs > 0; it.lines.roll.geometry.instanceCount = rs; }
-  if (t >= it.flightT && it.landObj) it.landObj.visible = true;
   direct(it, false);
-  if (t >= total) {
+  if (t >= it.tl.total) {
     revealAll(it);
     if (it.water) { splash(it, now); nextItem(now, 1300); return; }
     const hold = !fxOn ? 0 : it.score ? scoreFx(it, now) : it.stiff && celebrate(it, now) ? 2600 : 0;
@@ -2294,6 +2422,8 @@ function findHighlights() {
       const ch = holeOf(pi, hi), items = h.items;
       const holing = items.find(x => x.score);
       const firstPutt = items.find(x => x.kind === 'putt' && x.lines);
+      // the putts that finished the hole, each its own take, with the score on the last
+      const puttTakes = () => (puttStep.kind === 'putt' ? items.filter(x => x.kind === 'putt' && x.lines) : [puttStep]).map(x => ['putt', x, { fx: x === puttStep }]);
       const puttStep = holing && (holing.kind === 'putt' || holing.putt) ? holing : null;
       const shots = items.filter(x => x.kind === 'shot' && x.tl);
       for (const it of shots) {
@@ -2309,7 +2439,7 @@ function findHighlights() {
         } else if (it.stiff && (!it.putt || it.stiff.tap)) {
           const birdie = puttStep && holing.score;
           const takes = [['dtl', it], ['green', it, { slow: true, fx: true }]];
-          if (birdie) takes.push(['putt', puttStep, { fx: true }]);
+          if (birdie) takes.push(...puttTakes());
           out.push({ ...base, val: 5 - it.toPinM, title: `${it.stiff.tap ? it.stiff.label : `Stuck it · ${Math.max(1, Math.round(it.toPinM * FT))} ft`}${birdie ? ` · ${holing.score.name.toLowerCase()}` : ''}`, takes });
         } else if (it.putt && it.holed && horiz(v3(it.start), ch.pinV) * FT >= 20) {
           out.push({ ...base, sub: `Putter from ${Math.round(horiz(v3(it.start), ch.pinV) * FT)} ft`, val: 2,
@@ -2321,7 +2451,7 @@ function findHighlights() {
       if (puttStep && !out.some(o => o.pi === pi && o.hi === hi && o.takes.some(t => t[1] === puttStep))) {
         const appr = [...shots].reverse().find(x => !x.putt && !x.pen);
         const ft = Math.round((h.puttFromM || 0) * FT);
-        const takes = appr ? [['shot', appr], ['putt', puttStep, { fx: true }]] : [['putt', puttStep, { fx: true }]];
+        const takes = [...(appr ? [['shot', appr]] : []), ...puttTakes()];
         out.push({ pi, hi, it: appr || puttStep, sub: appr ? `${clubName(appr.club)}, then ${ft} ft putt` : `${ft} ft putt`,
                    val: 3, title: holing.score.name, takes });
       } else if (!puttStep && firstPutt && (h.puttFromM || 0) * FT >= 20 && items.filter(x => x.kind === 'putt').length === 1 && firstPutt.holed) {
@@ -2479,10 +2609,6 @@ function playTake(it, opts) {
   return new Promise(resolve => {
     internal(() => play([it], 'reel'));
     Object.assign(anim, { speed: opts.slow ? 0.6 : 1, fx: !!opts.fx, chase: opts.kind === 'chase', cheer: opts.cheer, onDone: resolve });
-    if (it.kind === 'putt' && it.puttPath) {
-      const L = it.puttPath.reduce((a, p, k, arr) => a + (k ? p.distanceTo(arr[k - 1]) : 0), 0);
-      anim.puttDur = THREE.MathUtils.clamp(1.4 + L * 0.28, 1.8, 5);   // sim seconds: long putts take their time
-    }
   });
 }
 async function runReel(from = 0) {
@@ -2533,6 +2659,7 @@ function fitNearPlane(dist) {
   if (Math.abs(near - camera.near) > 0.01) { camera.near = near; camera.updateProjectionMatrix(); }
 }
 function frame(now) {
+  requestAnimationFrame(frame);   // first, so that an error in one frame can't freeze the page
   if (tween) {
     const k = Math.min(1, (now - tween.start) / tween.ms);
     const e = k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2;
@@ -2543,7 +2670,8 @@ function frame(now) {
   controls.update();
   keepAboveGround();
   stepAnim(now);
-  placeBallShadow();
+  placeBallShadow(ball, ballShadow);
+  for (const g of ghosts) placeBallShadow(g.ball, g.shadow);
   stepFx(now);
   if (afterReplay && now >= afterReplay.at) { afterReplay = null; if (!state.all) flyTo(replayView(state.hole), 1200); }
   const dist = camera.position.distanceTo(controls.target);
@@ -2557,7 +2685,6 @@ function frame(now) {
   renderer.render(scene, camera);
   labelRenderer.render(scene, camera);
   if (jolt) camera.position.sub(jolt);
-  requestAnimationFrame(frame);
 }
 function onResize() {
   renderer.setSize(innerWidth, innerHeight);
@@ -2573,6 +2700,6 @@ onResize();
 goHole(0, { fly: false });
 flyTo(holeView(0), 0);
 requestAnimationFrame(frame);
-window.__viewer = { PL, C, ROUNDS, missing, holeOf, holeQueue, groundY, get autoplay() { return autoplay; }, goHole, goAll, setWho, setMini, selectItem, state, get anim() { return anim; }, get fx() { return fx.length; }, setFxTime: v => (FX_TIME = v), previewScore, highlights: HIGHLIGHTS, get reel() { return reel; }, setReelPace: v => (REEL_PACE = v), runReel, endReel,
+window.__viewer = { setTogether, turnView, ghosts, PL, C, ROUNDS, missing, holeOf, holeQueue, groundY, get autoplay() { return autoplay; }, goHole, goAll, setWho, setMini, selectItem, state, get anim() { return anim; }, get fx() { return fx.length; }, setFxTime: v => (FX_TIME = v), previewScore, highlights: HIGHLIGHTS, get reel() { return reel; }, setReelPace: v => (REEL_PACE = v), runReel, endReel,
   hiddenLines: () => PL.reduce((n, pl) => n + pl.holes.reduce((m, h) => m + (h ? h.items.filter(it => it.lines && Object.values(it.lines).some(l => !l.visible)).length : 0), 0), 0), celebrate: (pi, hi, k, big) => celebrate(PL[pi].holes[hi].items[k], performance.now(), big ? { big: true, label: 'Holed out! · 34 yd' } : undefined) };
 </script>

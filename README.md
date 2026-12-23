@@ -113,6 +113,8 @@ alone, or **All** for all of them.
   replays, the flag it's going for stands out.
 - If the rounds were played from different tees, each has its own tee markers, and the yardage shows the range.
 - **Replay hole** plays them like a group: everyone tees off, then whoever is furthest from their own pin goes next.
+- Turn on **Together** (or press T) to send every ball off at once: everyone's first shot, then everyone's second, and so
+  on. It works with **Autoplay** too, and for the players in any round with more than one.
 
 The first time a Retrace with this feature updates the rounds list, it puts the current viewer into the pages you
 already have. The rounds aren't rebuilt.
@@ -465,6 +467,8 @@ mostly low kiawe. The point cloud's heights are on a different reference from th
 - Real with lidar trees: tree positions, heights and crown sizes (shapes are approximate).
 - Placeholder: trees without lidar trees; surface shapes away from recorded lies without OpenStreetMap.
 - Club names above the driver are inferred from GSPro's club numbers.
+- Guessed: where a missed auto-putt stopped. GSPro records how many putts there were and the first one's length, so the
+  misses are drawn stopping a few feet from the hole, and the last one drops on the stroke that finished it.
 
 ### Notes on GSPro's round file
 - One JSON row per stroke. Coordinates are Unity world metres, the same frame as the `.GKD`.
