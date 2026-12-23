@@ -1,11 +1,16 @@
-"""Write index.html: a list of every round page in a folder, newest first.
+"""Write index.html: a list of every round page in a folder, newest first, and what comparing rounds needs.
 
     python make_index.py [folder]            (default: this folder)
 
 Everything it shows is read back out of the round pages themselves, and it links to them by relative
 path, so the folder works the same opened from disk or served from a bucket.
+
+Rounds on the same course can be opened together. Next to each page goes a small .js file with just its
+shots, tees and pins, which another round's page loads; it's a script because a page opened from disk isn't
+allowed to read other files. Pages built before a viewer change that comparing needs get the current viewer
+around the data they already hold, without rebuilding the round.
 """
-import datetime as dt, html, json, os, sys
+import datetime as dt, html, json, os, re, sys
 from pathlib import Path
 from urllib.parse import quote
 
@@ -13,17 +18,66 @@ INDEX = "index.html"
 MARKER = '<script type="application/json" id="round-data">'
 
 
-def read_round(path):
-    """A summary of one round page, or None if the file isn't one."""
-    text = Path(path).read_text(encoding="utf-8", errors="replace")
+TEMPLATE = Path(__file__).resolve().parent / "viewer.template.html"
+VERSION = re.compile(r'<meta name="retrace-viewer" content="(\d+)">')
+SIDECAR = "(window.RETRACE_ROUNDS ||= {})["
+
+
+def round_page(data):
+    """A complete page (doctype, UTF-8, viewport) around a round's JSON, which must have its "</" escaped,
+    so it opens straight from disk or from a Cloud Storage bucket."""
+    head = ('<!doctype html>\n<html lang="en">\n<head>\n'
+            '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">\n')
+    return head + TEMPLATE.read_text(encoding="utf-8").replace("__ROUND_DATA__", data) + "\n</html>\n"
+
+
+def viewer_version(text):
+    m = VERSION.search(text)
+    return int(m.group(1)) if m else 0
+
+
+def replace_file(path, raw):
+    """Write a file in one step, leaving it untouched if nothing changed."""
+    path = Path(path)
+    if path.exists() and path.read_bytes() == raw:
+        return
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_bytes(raw)
+    os.replace(tmp, path)
+
+
+def sidecar(stem, data):
+    """The script another page loads to show this round's shots on its own course."""
+    course = data["course"]
+    keep = {"roundId": data["roundId"], "played": data["played"], "playedDay": data["playedDay"],
+            "clubNames": data.get("clubNames"), "players": data["players"],
+            "course": {k: course.get(k) for k in ("key", "origin", "teeType", "holes")}}
+    return f"{SIDECAR}{json.dumps(stem)}] = {json.dumps(keep, separators=(',', ':'))};\n".encode("ascii")
+
+
+def read_round(path, latest=0):
+    """A summary of one round page, or None if the file isn't one. Also writes the page's .js file, and gives the
+    page the current viewer if its own is older than version `latest`."""
+    path = Path(path)
+    text = path.read_text(encoding="utf-8", errors="replace")
     start = text.find(MARKER)
     if start < 0:
         return None
+    start += len(MARKER)
     try:
-        data, _ = json.JSONDecoder().raw_decode(text, start + len(MARKER))
+        data, end = json.JSONDecoder().raw_decode(text, start)
     except ValueError:
         return None  # the template itself, or a damaged page
     course = data["course"]
+    stem = path.stem if re.fullmatch(r"[A-Za-z0-9_.-]+", path.stem) else ""   # what the viewer accepts in a link
+    try:
+        if viewer_version(text[:start]) < latest:
+            replace_file(path, round_page(text[start:end]).encode("utf-8"))
+        if stem:
+            replace_file(path.with_suffix(".js"), sidecar(stem, data))
+    except OSError as e:   # still worth listing, but not comparing
+        print(f"{path.name}: {e}", file=sys.stderr)
+        stem = ""
     players = []
     for p in data["players"]:
         played = [(h, c) for h, c in zip(p["holes"], course["holes"]) if h and h["complete"]]
@@ -31,17 +85,19 @@ def read_round(path):
         par = sum(c["par"] for _, c in played)
         players.append({"name": p["name"], "strokes": strokes, "to_par": strokes - par, "thru": len(played)})
     players.sort(key=lambda p: (-p["thru"], p["to_par"]))
-    return {"file": Path(path).name, "course": course["name"], "location": course.get("location") or "",
+    return {"file": path.name, "stem": stem, "key": course.get("key") or course["name"], "gkd": bool(course.get("gkd")),
+            "real": data["terrain"].get("source") == "lidar", "course": course["name"], "location": course.get("location") or "",
             "holes": len(course["holes"]), "played": data["played"], "day": data["playedDay"], "players": players}
 
 
 def read_rounds(folder):
     rounds = []
+    latest = viewer_version(TEMPLATE.read_text(encoding="utf-8"))
     for path in sorted(Path(folder).glob("*.html")):
         if path.name == INDEX:
             continue
         try:
-            r = read_round(path)
+            r = read_round(path, latest)
         except (OSError, KeyError, TypeError) as e:
             print(f"skipping {path.name}: {e}", file=sys.stderr)
             continue
@@ -72,18 +128,27 @@ def row_html(r):
             score = f'<b>{p["strokes"]}</b><span class="{cls}">{to_par_text(p["to_par"])}</span>{thru}'
         scores.append(f'<li><span class="who">{e(p["name"])}</span><span class="score">{score}</span></li>')
     place = f'{r["holes"]} holes' + (f' · {e(r["location"])}' if r["location"] else "")
-    return (f'<li class="round" data-course="{e(r["course"], quote=True)}"><a href="{quote(r["file"])}">'
+    tick = ""
+    if r["stem"]:
+        tick = (f'<label class="tick" hidden><input type="checkbox" value="{e(r["stem"], quote=True)}" '
+                f'aria-label="Compare the round of {e(nice_day(r["day"]))}"></label>')
+    return (f'<li class="round" data-course="{e(r["key"], quote=True)}" data-holes="{r["holes"]}" '
+            f'data-real="{int(r["real"])}">{tick}<a href="{quote(r["file"])}">'
             f'<time datetime="{e(r["day"])}">{e(nice_day(r["day"]))}</time>'
             f'<span class="course"><strong>{e(r["course"])}</strong><small>{place}</small></span>'
             f'<ul class="players">{"".join(scores)}</ul></a></li>')
 
 
 def page_html(rounds):
-    courses = sorted({r["course"] for r in rounds})
+    # one entry per course, by GSPro's key: its name can differ between rounds built with and without a course file
+    names = {}
+    for r in sorted(rounds, key=lambda r: (r["gkd"], r["played"])):
+        names[r["key"]] = r["course"]
+    courses = sorted(names, key=lambda k: names[k])
     count = f'{len(rounds)} round{"" if len(rounds) == 1 else "s"}'
     picker = ""
     if len(courses) > 1:
-        options = "".join(f'<option value="{html.escape(c, quote=True)}">{html.escape(c)}</option>' for c in courses)
+        options = "".join(f'<option value="{html.escape(c, quote=True)}">{html.escape(names[c])}</option>' for c in courses)
         picker = f'<label class="pick">Course <select id="course"><option value="">All courses</option>{options}</select></label>'
     if rounds:
         body = f'<ol class="rounds">{"".join(row_html(r) for r in rounds)}</ol>'
@@ -97,12 +162,7 @@ def write_index(folder):
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     rounds = read_rounds(folder)
-    page = page_html(rounds).encode("utf-8")
-    out = folder / INDEX
-    if not out.exists() or out.read_bytes() != page:
-        tmp = folder / (INDEX + ".tmp")
-        tmp.write_bytes(page)
-        os.replace(tmp, out)
+    replace_file(folder / INDEX, page_html(rounds).encode("utf-8"))
     return len(rounds)
 
 
@@ -162,6 +222,22 @@ ol, ul { list-style: none; margin: 0; padding: 0; }
 }
 .round a:hover { background: var(--hover); transform: translateY(-1px); }
 a:focus-visible, select:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.round { display: flex; align-items: stretch; gap: 8px; }
+.round a { flex: 1; min-width: 0; }
+.tick { display: grid; place-items: center; width: 46px; flex: none; cursor: pointer; background: var(--panel); border-radius: 12px; box-shadow: var(--shadow); }
+.tick:hover { background: var(--hover); }
+.tick:has(:disabled) { opacity: 0.45; cursor: default; }
+.tick input { width: 20px; height: 20px; margin: 0; accent-color: var(--focus); cursor: inherit; }
+.tick:focus-within { outline: 2px solid var(--focus); outline-offset: 2px; }
+.tick input:focus { outline: none; }
+.compare {
+  position: sticky; bottom: 14px; z-index: 2; margin-top: 14px; padding: 12px 12px 12px 18px; border-radius: 12px;
+  display: flex; align-items: center; justify-content: space-between; gap: 14px; background: var(--hover); box-shadow: var(--shadow);
+  font-size: 14px; line-height: 1.35;
+}
+.compare button { font: 600 14px/1 var(--f-body); color: #FFFFFF; background: #1D63D6; border: 0; border-radius: 8px; padding: 12px 16px; cursor: pointer; white-space: nowrap; }
+.compare button:disabled { opacity: 0.45; cursor: default; }
+.compare button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 time { font: 500 12.5px/1.3 var(--f-data); color: var(--ink-2); }
 .course { min-width: 0; }
 .course strong { display: block; font: 800 25px/1.05 var(--f-display); letter-spacing: 0.02em; text-transform: uppercase; overflow-wrap: anywhere; }
@@ -191,19 +267,41 @@ footer { margin-top: 26px; font-size: 12px; line-height: 1.5; color: var(--ink-2
   <div><h1>Retrace</h1><p class="count" id="count">__COUNT__</p></div>
   __PICKER__
 </header>
-<main>__BODY__</main>
+<main>__BODY__
+<div class="compare" id="compare" hidden><span id="compare-text" role="status"></span><button id="compare-go" type="button">Compare</button></div>
+</main>
 <footer>Replays of rounds played in the GSPro golf simulator.</footer>
 </div>
 <script>
-const pick = document.getElementById('course');
-if (pick) pick.addEventListener('change', () => {
-  let shown = 0;
-  document.querySelectorAll('.round').forEach(r => {
-    r.hidden = pick.value !== '' && r.dataset.course !== pick.value;
-    if (!r.hidden) shown++;
-  });
-  document.getElementById('count').textContent = shown + (shown === 1 ? ' round' : ' rounds');
+const MAX = 4;   // rounds shown together
+const $ = id => document.getElementById(id), pick = $('course'), rows = [...document.querySelectorAll('.round')];
+const box = r => r.querySelector('.tick input');
+const ticked = () => rows.filter(r => box(r) && box(r).checked);
+function updateCompare() {
+  const n = ticked().length;
+  rows.forEach(r => { if (box(r)) box(r).disabled = n >= MAX && !box(r).checked; });
+  $('compare-text').textContent = n < 2 ? `Tick 2 to ${MAX} rounds to see them together` : `${n} rounds${n >= MAX ? ' (the most at once)' : ''}`;
+  $('compare-go').disabled = n < 2;
+}
+function filterRounds() {
+  rows.forEach(r => (r.hidden = !!pick && pick.value !== '' && r.dataset.course !== pick.value));
+  const shown = rows.filter(r => !r.hidden), can = shown.filter(box);
+  if (pick) $('count').textContent = shown.length + (shown.length === 1 ? ' round' : ' rounds');
+  // rounds can be compared once the list is down to one course
+  const on = can.length > 1 && can.every(r => r.dataset.course === can[0].dataset.course);
+  rows.forEach(r => { if (box(r)) { box(r).checked = box(r).checked && on && !r.hidden; r.querySelector('.tick').hidden = !on; } });
+  $('compare').hidden = !on;
+  updateCompare();
+}
+rows.forEach(r => box(r) && box(r).addEventListener('change', updateCompare));
+if (pick) pick.addEventListener('change', filterRounds);
+$('compare-go').addEventListener('click', () => {
+  // the others are drawn on the page with the most holes, then real ground, then the newest (they're listed newest first)
+  const sel = ticked(), host = [...sel].sort((a, b) => b.dataset.holes - a.dataset.holes || b.dataset.real - a.dataset.real)[0];
+  location.href = `${host.querySelector('a').getAttribute('href')}#with=${sel.filter(r => r !== host).map(r => box(r).value).join(',')}`;
 });
+filterRounds();
+addEventListener('pageshow', filterRounds);   // coming back, the browser may restore the course and the ticks
 </script>
 </body>
 </html>

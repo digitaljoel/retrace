@@ -103,6 +103,20 @@ and lob wedges, and 26 the putter. If a page shows the wrong name for a club, or
 open a shot hit with it: its details show its "Club #". Then name it, for example `retrace.py set club.9 "4 hybrid"`
 (an empty name removes it), and rebuild the round with `retrace.py build <round number>`.
 
+## Compare rounds on the same course
+
+Pick a course in the rounds list and tick two to four of its rounds, then **Compare**. They open together on one
+course, each in its own color and named by its date, with everyone's scores on the scorecard. Choose a round to see it
+alone, or **All** for all of them.
+
+- Pins move from day to day, so each round has its own flag in its color. Rounds that share a pin share the pole. While a shot
+  replays, the flag it's going for stands out.
+- If the rounds were played from different tees, each has its own tee markers, and the yardage shows the range.
+- **Replay hole** plays them like a group: everyone tees off, then whoever is furthest from their own pin goes next.
+
+The first time a Retrace with this feature updates the rounds list, it puts the current viewer into the pages you
+already have. The rounds aren't rebuilt.
+
 ## How it knows a round is over
 
 GSPro's round file doesn't say when a round has ended, so Retrace works it out. It builds the page when:
@@ -347,7 +361,8 @@ The pages credit these too.
 - `Install.bat`, `install.ps1`, `Uninstall.bat`: setup and removal
 - `retrace.py`: the watcher and the commands above
 - `make_viewer.py`: builds one page; `retrace.py` calls it, and you can run it yourself
-- `make_index.py`: builds the rounds list from the pages in a folder
+- `make_index.py`: builds the rounds list from the pages in a folder, and a small `.js` file beside each page with its
+  shots, which other rounds' pages load to compare them
 - `build_round.py`: parses the round and course data, builds the ground (lidar or placeholder)
 - `align_lidar.py`: lines lidar elevation up with GSPro's coordinates (run for you by the build)
 - `fetch_osm.py`: downloads a course's OpenStreetMap features (fairways, greens, bunkers, paths...)
@@ -356,7 +371,7 @@ The pages credit these too.
 - `course_data.py`: downloads a course's map, elevation and trees, and solves its alignment
 - `viewer.template.html`: the page; the round data is inlined into it
 
-Each page is complete: open it straight from disk or serve it from a bucket. The date on the page is the day
+Each page is complete: open it straight from disk or serve it from a bucket. Only comparing rounds needs the `.js` files. The date on the page is the day
 GSPro last wrote the round file (the final shot), in the local time of the PC building it.
 
 To run from source instead of using the installer, with Python 3.9 or newer: `python -m venv .venv`, then

@@ -1,11 +1,13 @@
 <meta charset="utf-8">
+<!-- raise this when pages already built should get the new viewer too (make_index.py sees to it) -->
+<meta name="retrace-viewer" content="1">
 <title>Retrace</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;700&family=Big+Shoulders+Display:wght@700;800;900&family=IBM+Plex+Mono:wght@400;500;600&display=swap">
 <style>
 /* Layout: a full-bleed low-poly course diorama. A tee-sign hole card floats top-left, the shot card docks right
-   (a bottom sheet on phones), and a two-player scorecard runs along the bottom-left. */
+   (a bottom sheet on phones), and a scorecard with a row per player runs along the bottom-left. */
 :root {
   --sky-top: #8DBCD8;
   --sky-bottom: #E4ECE3;
@@ -143,6 +145,23 @@ button { font: inherit; color: inherit; }
 .btn:disabled { opacity: 0.4; cursor: default; }
 .seg { display: flex; padding: 3px; gap: 3px; border-radius: 10px; background: var(--chip); border: 1px solid var(--line); }
 .seg button { appearance: none; border: 0; background: transparent; border-radius: 7px; padding: 7px 10px; font: 600 12.5px/1 var(--f-body); cursor: pointer; display: inline-flex; align-items: center; gap: 6px; flex: 1; justify-content: center; min-width: 0; }
+/* compared rounds: more scores and longer names than the card was drawn for, so they wrap inside it */
+.comparing .hole-card { grid-template-columns: minmax(0, 1fr); }
+.comparing .hole-card:not(.mini) .facts { flex-wrap: wrap; row-gap: 6px; min-width: 0; }
+.comparing .scores { flex-wrap: wrap; }
+/* their pins: a flag in each round's color, the same size at any zoom and never under the shot labels */
+.pinflag { position: relative; width: 0; pointer-events: none; z-index: 99980 !important; }
+.pinflag::before { content: ""; position: absolute; left: -3.5px; bottom: 0; width: 4px; height: 100%; background: var(--pole); border: 1.5px solid #14211A; border-radius: 3px; }
+.pinflag::after { content: ""; position: absolute; left: -7px; bottom: -3px; width: 14px; height: 7px; border-radius: 50%; background: #14211A; z-index: -1; }
+.pinflag svg { position: absolute; left: 3px; width: 36px; height: 24px; overflow: visible; transform-origin: 0 50%; transition: opacity 0.2s, transform 0.2s; filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.45)); }
+.pinflag path { fill: var(--c); stroke: #14211A; stroke-width: 1.5; stroke-linejoin: round; }
+.pinflag svg.off { opacity: 0.7; }
+.pinflag svg.target { transform: scale(1.35); z-index: 1; }
+.pinflag:has(.target) { z-index: 99981 !important; }
+.comparing .hole-card.mini { box-sizing: border-box; max-width: calc(100% - 24px); }
+.comparing .hole-card:not(.mini) .sign { align-items: flex-start; }
+.seg.many { flex-wrap: wrap; }
+.seg.many button { flex: 1 0 auto; }
 .seg button span.nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .seg button .pd { width: 8px; height: 8px; border-radius: 50%; background: var(--c); flex: none; }
 .seg button[aria-pressed="true"] { background: var(--panel); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.18), inset 0 0 0 1px var(--line); }
@@ -440,14 +459,96 @@ import { LineGeometry } from 'three/addons/lines/LineGeometry.js';
 import { CSS2DRenderer, CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
 
 const DATA = JSON.parse(document.getElementById('round-data').textContent);
-const C = DATA.course, PL = DATA.players, NH = C.holes.length;
+const C = DATA.course;
+// ---------------------------------------------------------------- other rounds on this course
+// page.html#with=course-round-12,course-round-15 shows those rounds here too, each as another player. Every page has
+// a .js file beside it with its shots, tees and pins; it's a script so that this also works on pages opened from disk.
+const WITH = (/[#&]with=([^&]*)/.exec(location.hash) || ['', ''])[1].split(',').filter(s => /^[A-Za-z0-9_.-]+$/.test(s)).slice(0, 7);
+addEventListener('hashchange', () => location.reload());
+const loadRound = stem => new Promise(done => {
+  const el = document.createElement('script');
+  el.src = `${stem}.js`;
+  el.onload = () => done((window.RETRACE_ROUNDS || {})[stem] || null);
+  el.onerror = () => done(null);
+  document.head.appendChild(el);
+});
+// Each page centres its coordinates on its own round. What to add to round b's x and z to get round a's, or null if that
+// can't be told. Older pages don't say where their centre is: then the course file's aim points, which don't
+// move, give it away, or the tees if every one of them agrees (they won't if the rounds used different tees).
+function offsetBetween(a, b) {
+  if (a.origin && b.origin) return [b.origin[0] - a.origin[0], a.origin[1] - b.origin[1]];
+  const pairs = a.holes.map(h => [h, b.holes.find(g => g.n === h.n)]).filter(p => p[1]);
+  const mid = v => [...v].sort((x, y) => x - y)[v.length >> 1];
+  const agree = (d, share) => {
+    if (d.length < 3) return null;
+    const m = [mid(d.map(q => q[0])), mid(d.map(q => q[1]))];
+    return d.filter(q => Math.hypot(q[0] - m[0], q[1] - m[1]) < 0.3).length >= d.length * share ? m : null;
+  };
+  const diff = (p, q) => [p[0] - q[0], p[2] - q[2]];
+  return agree(pairs.flatMap(([h, g]) => (h.aims.length === g.aims.length ? h.aims.map((q, k) => diff(q, g.aims[k])) : [])), 0.6)
+      || agree(pairs.map(([h, g]) => diff(h.tee, g.tee)), 1);
+}
+const missing = [];
+const ROUNDS = [{ ...DATA, course: { ...C, holes: [...C.holes] }, off: [0, 0] }];   // its own list of holes, as C's can grow
+for (const [k, r] of (await Promise.all(WITH.map(loadRound))).entries()) {
+  const off = r && r.course.key === C.key ? offsetBetween(C, r.course) : null;
+  if (!off) missing.push(WITH[k]);
+  else if (!ROUNDS.some(x => x.roundId === r.roundId)) ROUNDS.push({ ...r, off });
+}
+const COMPARE = ROUNDS.length > 1;
+document.body.classList.toggle('comparing', COMPARE);
+ROUNDS.sort((a, b) => b.played - a.played);   // newest first, as in the rounds list
+function dayOf(r, opts) {
+  const m = /^(\d{4})-(\d\d)-(\d\d)$/.exec(r.playedDay || '');
+  const d = m ? new Date(+m[1], m[2] - 1, +m[3]) : r.played ? new Date(r.played) : null;
+  return d ? d.toLocaleDateString(undefined, opts) : '';
+}
+// a compared round goes by its date, with the year, time, or round number added if the dates alone don't tell them apart
+if (COMPARE) {
+  const years = new Set(ROUNDS.map(r => (r.playedDay || '').slice(0, 4))).size > 1;
+  const same = (r, key) => ROUNDS.filter(x => x[key] === r[key]).length > 1;
+  for (const r of ROUNDS) r.label = dayOf(r, { month: 'short', day: 'numeric', ...(years ? { year: 'numeric' } : {}) });
+  const twice = ROUNDS.filter(r => same(r, 'label'));
+  for (const r of twice) r.time = `${r.label}, ${new Date(r.played).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}`;
+  for (const r of twice) r.label = same(r, 'time') ? `${r.label} · ${r.roundId}` : r.time;
+  DATA.clubNames = Object.assign({}, ...ROUNDS.map(r => r.clubNames), DATA.clubNames);
+  // a hole only another round played (say this one was the front nine) joins the course
+  for (const r of ROUNDS) for (const h of r.course.holes) {
+    if (C.holes.some(x => x.n === h.n)) continue;
+    const at = q => [q[0] + r.off[0], q[1], q[2] + r.off[1]];
+    C.holes.push({ ...h, tee: at(h.tee), pin: at(h.pin), aims: h.aims.map(at) });
+    C.par += h.par;
+  }
+}
+// the other rounds' shots, moved into this page's coordinates; every hole also keeps its own tee and pin
+function playersOf(r) {
+  const at = q => [q[0] + r.off[0], q[1], q[2] + r.off[1], ...q.slice(3)];
+  const several = ROUNDS.some(x => x.players.length > 1) || new Set(ROUNDS.map(x => x.players[0].name)).size > 1;
+  const item = it => {
+    const o = { ...it };
+    for (const k of ['start', 'end', 'td', 'drop']) if (o[k]) o[k] = at(o[k]);
+    for (const k of ['flight', 'roll']) if (o[k]) o[k] = o[k].map(at);
+    return o;
+  };
+  return r.players.map(p => ({
+    name: several ? `${r.label} · ${p.name}` : r.label, round: r,
+    holes: C.holes.map(ch => {
+      const k = r.course.holes.findIndex(g => g.n === ch.n), h = k < 0 ? null : p.holes[k], g = r.course.holes[k];
+      return h && { ...h, items: h.items.map(item), at: { tee: at(g.tee), pin: at(g.pin), aims: g.aims.map(at), yards: g.yards } };
+    }),
+  }));
+}
+if (COMPARE) C.holes.sort((a, b) => a.n - b.n);
+const PL = COMPARE ? ROUNDS.flatMap(playersOf) : DATA.players, NH = C.holes.length;
+// a hole as one player played it: the course's, but with their round's tee, pin and yardage when rounds are compared
+const holeOf = (pi, hi) => (PL[pi].holes[hi] && PL[pi].holes[hi].own) || C.holes[hi];
 const YD = 1.0936133, FT = 3.28084;
 const STIFF_FROM = 50 / YD, STIFF_IN = 10 / FT;  // celebrate approaches from 50+ yards that finish inside 10 feet
 const TAP_IN = 24 / 12 / FT;                       // and anything from off the green that finishes within 24 inches
 const BOMB_CARRY = 240;                           // drives carrying this many yards explode off the tee
 let FX_TIME = 1;                                  // effect clock rate (1 = real time)
 const PALETTE = ['#FF5B3F', '#FFC93D', '#45CFFF', '#FF77D4', '#FFFFFF', '#B18CFF', '#FF9A45', '#64F0C6'];
-const PCOL = ['#FF6A3D', '#3FC6FF', '#FFD23F', '#B990FF'];
+const PCOL = ['#FF6A3D', '#3FC6FF', '#FFD23F', '#B990FF', '#5FE08C', '#FF7AC0', '#F4F4EE', '#C79A6B'];
 const MULL = '#E4E9E4';
 const strokeColor = n => PALETTE[(n - 1) % PALETTE.length];
 const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -749,35 +850,73 @@ const flagMat = new THREE.MeshLambertMaterial({ color: '#F2C318', side: THREE.Do
 const poleMat = new THREE.MeshLambertMaterial({ color: '#F4F4EE' });
 const teeMat = new THREE.MeshLambertMaterial({ color: '#F4F4EE' });
 const holeLabels = [];
-C.holes.forEach((ch, hi) => {
-  const pin = v3(ch.pin); pin.y = groundY(pin.x, pin.z);
-  ch.pinV = pin; ch.teeV = v3(ch.tee); ch.aimV = ch.aims.map(v3);
-  const first = ch.aimV[0] || pin;
-  const dir = new THREE.Vector3().subVectors(first, ch.teeV).setY(0).normalize();
-  const fg = new THREE.Group(); fg.position.copy(pin); scene.add(fg); ch.flagGroup = fg;
-  const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, 8, 6), poleMat); pole.position.set(0, 4, 0); fg.add(pole);
-  const fs = new THREE.Shape(); fs.moveTo(0, 0); fs.lineTo(3.6, -1.05); fs.lineTo(0, -2.1); fs.lineTo(0, 0);
-  const flag = new THREE.Mesh(new THREE.ShapeGeometry(fs), flagMat);
-  const pd = new THREE.Vector3().subVectors(pin, ch.teeV).setY(0).normalize();
-  flag.position.set(0, 8, 0); flag.rotation.y = Math.atan2(pd.x, pd.z) + Math.PI / 2; fg.add(flag);
-  const cup = new THREE.Mesh(new THREE.CircleGeometry(0.9, 14), new THREE.MeshBasicMaterial({ color: '#1A231C', polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 }));
-  cup.rotation.x = -Math.PI / 2; cup.position.set(0, 0.08, 0); fg.add(cup);
-  const perp = new THREE.Vector3(-dir.z, 0, dir.x);
-  for (const sgn of [-1, 1]) {
-    const b = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.9, 0.9), teeMat);
-    const p = ch.teeV.clone().addScaledVector(perp, sgn * 3.5).addScaledVector(dir, -1.5);
-    b.position.set(p.x, groundY(p.x, p.z) + 0.45, p.z); scene.add(b);
+// Players who share a spot (within 30 cm) share its pole or its tee markers. Normally that's everyone, with a yellow flag
+// and white markers; compared rounds can have different pins and tees, so theirs wear each player's color.
+function sharedSpots(hi, spotOf) {
+  const spots = [];
+  PL.forEach((pl, pi) => {
+    if (COMPARE && !pl.holes[hi]) return;
+    const at = spotOf(holeOf(pi, hi)), same = spots.find(s => horiz(s.at, at) < 0.3);
+    if (same) same.pis.push(pi); else spots.push({ at, pis: [pi] });
+  });
+  return spots;
+}
+const playerMats = PCOL.map(color => new THREE.MeshLambertMaterial({ color, side: THREE.DoubleSide }));
+const cupMat = new THREE.MeshBasicMaterial({ color: '#1A231C', polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 });
+const flagShape = new THREE.Shape(); flagShape.moveTo(0, 0); flagShape.lineTo(3.6, -1.05); flagShape.lineTo(0, -2.1); flagShape.lineTo(0, 0);
+const flagGeo = new THREE.ShapeGeometry(flagShape), poleGeo = new THREE.CylinderGeometry(0.22, 0.22, 8, 6), cupGeo = new THREE.CircleGeometry(0.9, 14);
+function plantFlag(spot, teeV) {
+  const fg = new THREE.Group(); fg.position.copy(spot.at); scene.add(fg);
+  const pole = new THREE.Mesh(poleGeo, poleMat); pole.position.set(0, 4, 0); fg.add(pole);
+  const cup = new THREE.Mesh(cupGeo, cupMat); cup.rotation.x = -Math.PI / 2; cup.position.set(0, 0.08, 0); fg.add(cup);
+  const pd = new THREE.Vector3().subVectors(spot.at, teeV).setY(0).normalize();
+  const cloths = (COMPARE ? spot.pis : [null]).map(pi => {
+    const flag = new THREE.Mesh(flagGeo, pi === null ? flagMat : playerMats[pi % PCOL.length]);
+    flag.rotation.y = Math.atan2(pd.x, pd.z) + Math.PI / 2; flag.position.y = 8; fg.add(flag);
+    return { pi, flag };
+  });
+  if (COMPARE) {
+    // from the hole view a real flag is a few pixels and hides under the labels, so the pins are marked like the shots are
+    const el = css('pinflag');
+    for (const c of cloths) {
+      el.insertAdjacentHTML('beforeend', '<svg viewBox="0 0 27 18"><path d="M1 1 26 9 1 17Z"/></svg>');
+      c.mark = el.lastElementChild; c.mark.style.setProperty('--c', PCOL[c.pi % PCOL.length]);
+    }
+    const mark = label(el, spot.at); mark.center.set(0.5, 1);
+    return { ...spot, group: fg, cloths, pole, mark };
   }
-  // the hole's line of play (tee, aim points, pin), drawn faintly on the ground
-  const route = [ch.teeV, ...ch.aimV, pin].map(p => p.clone());
-  const routePts = [];
+  return { ...spot, group: fg, cloths };
+}
+// the hole's line of play (tee, aim points, pin), drawn faintly on the ground
+function routeLine(h) {
+  const route = [h.teeV, ...h.aimV, h.pinV], pts = [];
   for (let k = 0; k < route.length - 1; k++) {
     const a = route[k], b = route[k + 1], n = Math.max(2, Math.ceil(a.distanceTo(b) / 6));
-    for (let t = 0; t < n; t++) { const q = a.clone().lerp(b, t / n); q.y = groundY(q.x, q.z) + 0.3; routePts.push(q); }
+    for (let t = 0; t < n; t++) { const q = a.clone().lerp(b, t / n); q.y = groundY(q.x, q.z) + 0.3; pts.push(q); }
   }
-  const lp = pin.clone(); lp.y += 0.3; routePts.push(lp);
-  ch.routeLine = makeLine(routePts, { color: '#FFFFFF', width: 1.2, opacity: 0.38, dashed: true, dash: 5, gap: 5, order: 1 });
-  scene.add(ch.routeLine);
+  const last = h.pinV.clone(); last.y += 0.3; pts.push(last);
+  const line = makeLine(pts, { color: '#FFFFFF', width: 1.2, opacity: 0.38, dashed: true, dash: 5, gap: 5, order: 1 });
+  scene.add(line);
+  return line;
+}
+C.holes.forEach((ch, hi) => {
+  const place = h => { h.pinV = v3(h.pin); h.pinV.y = groundY(h.pinV.x, h.pinV.z); h.teeV = v3(h.tee); h.aimV = h.aims.map(v3); };
+  place(ch);
+  if (COMPARE) for (const pl of PL) { const h = pl.holes[hi]; if (h) { h.own = { ...ch, ...h.at }; place(h.own); } }
+  ch.flags = sharedSpots(hi, h => h.pinV).map(s => plantFlag(s, ch.teeV));
+  ch.tees = sharedSpots(hi, h => h.teeV);
+  for (const s of ch.tees) {
+    const h = holeOf(s.pis[0], hi), dir = new THREE.Vector3().subVectors(h.aimV[0] || h.pinV, h.teeV).setY(0).normalize();
+    const perp = new THREE.Vector3(-dir.z, 0, dir.x);
+    s.boxes = [-1, 1].map(sgn => {
+      const b = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.9, 0.9), ch.tees.length > 1 ? playerMats[s.pis[0] % PCOL.length] : teeMat);
+      const p = h.teeV.clone().addScaledVector(perp, sgn * 3.5).addScaledVector(dir, -1.5);
+      b.position.set(p.x, groundY(p.x, p.z) + 0.45, p.z); scene.add(b);
+      return b;
+    });
+  }
+  // one line per round, as the pins and tees differ; players in the same round share theirs
+  ch.routes = COMPARE ? PL.map((pl, pi) => (pl.holes[hi] ? routeLine(holeOf(pi, hi)) : null)) : [routeLine(ch)];
   const btn = document.createElement('button');
   btn.className = 'hl'; btn.textContent = ch.n; btn.setAttribute('aria-label', `Go to hole ${ch.n}`);
   btn.addEventListener('click', () => goHole(hi));
@@ -798,7 +937,7 @@ function timeline(it) {
 PL.forEach((pl, pi) => {
   pl.holes.forEach((h, hi) => {
     if (!h) return;
-    const ch = C.holes[hi];
+    const ch = holeOf(pi, hi);
     h.group = new THREE.Group(); scene.add(h.group);
     h.labels = [];
     let lastRest = null, lastLie = null;
@@ -871,7 +1010,7 @@ PL.forEach((pl, pi) => {
 });
 
 // ---------------------------------------------------------------- state
-const state = { hole: 0, all: false, who: 0, selected: null };
+const state = { hole: 0, all: false, who: COMPARE ? 'both' : 0, selected: null };
 const shown = () => (state.who === 'both' ? PL.map((_, i) => i) : [state.who]);
 let anim = null, afterReplay = null, cameraIsYours = false, autoplay = null;
 const ball = label(css('ballmk'), new THREE.Vector3()); ball.visible = false;
@@ -915,11 +1054,50 @@ function setVisibility() {
     h.group.visible = on;
     for (const o of h.labels) o.visible = on && !state.all;
   }));
-  C.holes.forEach((ch, hi) => { ch.teeTag.visible = !state.all && hi === state.hole; ch.routeLine.visible = state.all || hi === state.hole; });
+  C.holes.forEach((ch, hi) => {
+    const here = state.all || hi === state.hole;
+    const inPlay = vis.filter(pi => PL[pi].holes[hi]), lead = inPlay[0] ?? PL.findIndex(pl => pl.holes[hi]);
+    ch.teeTag.visible = !state.all && hi === state.hole;
+    ch.teeTag.position.copy(onGround(holeOf(Math.max(0, lead), hi).teeV, 3));
+    ch.routes.forEach((line, k) => { if (line) line.visible = here && (!COMPARE || k === lead); });
+    if (!COMPARE) return;
+    // only the pins and tees of the rounds being shown, with flags on a shared pole one below the other
+    const on = inPlay.length ? inPlay : [lead];
+    for (const f of ch.flags) {
+      let n = 0;
+      for (const c of f.cloths) {
+        const show = on.includes(c.pi);
+        c.flag.visible = show && state.all;   // the whole course keeps its little flags; a single hole gets the markers
+        c.mark.style.display = show ? '' : 'none';
+        if (show) { c.flag.position.y = 8 - 1.75 * n; c.mark.style.top = `${n * 20}px`; n++; }
+      }
+      f.group.visible = n > 0; f.pole.visible = state.all;
+      f.mark.visible = n > 0 && here && !state.all;
+      f.mark.element.style.height = `${40 + 20 * n}px`;
+      paintPole(f);
+    }
+    for (const s of ch.tees) for (const b of s.boxes) b.visible = s.pis.some(pi => on.includes(pi));
+  });
   holeLabels.forEach(o => (o.visible = state.all));
   ball.visible = !!anim;
 }
+// a pole is its round's color; rounds sharing one each get a band of it, until one of them is playing
+function paintPole(f, it) {
+  const pis = it && f.pis.includes(it.p) ? [it.p] : f.cloths.filter(c => c.mark.style.display !== 'none').map(c => c.pi);
+  const bands = pis.map((pi, k) => `${PCOL[pi % PCOL.length]} ${(k / pis.length) * 100}% ${((k + 1) / pis.length) * 100}%`);
+  f.mark.element.style.setProperty('--pole', `linear-gradient(${bands.length > 1 ? bands.join(', ') : `${bands[0]}, ${bands[0]}`})`);
+}
+// the flag the shot being replayed (or picked) is going for stands out, and the other rounds' fade
+function aimAt(it) {
+  if (!COMPARE) return;
+  for (const f of C.holes[state.hole].flags) {
+    paintPole(f, it);
+    for (const c of f.cloths) { c.mark.classList.toggle('off', !!it && c.pi !== it.p); c.mark.classList.toggle('target', !!it && c.pi === it.p); }
+  }
+}
+const pickedShot = () => (state.selected ? PL[state.selected[0]].holes[state.selected[1]].items[state.selected[2]] : null);
 function dimOthers() {
+  if (!anim) aimAt(pickedShot());
   const sel = state.selected;
   PL.forEach((pl, pi) => pl.holes.forEach((h, hi) => h && h.items.forEach((it, k) => {
     if (!it.lines) return;
@@ -959,9 +1137,10 @@ function fitDistance(points, target, dirToCam) {
   return hi;
 }
 function holePoints(hi) {
-  const ch = C.holes[hi];
+  const ch = holeOf(shown()[0], hi);
   const pts = [ch.teeV, ch.pinV, ...ch.aimV];
   for (const pi of shown()) {
+    if (COMPARE) pts.push(holeOf(pi, hi).teeV, holeOf(pi, hi).pinV);
     const h = PL[pi].holes[hi]; if (!h) continue;
     h.items.forEach(it => {
       if (it.kind === 'shot') { it.flight.forEach((p, k) => { if (k % 4 === 0) pts.push(v3(p)); }); pts.push(v3(it.end)); }
@@ -993,17 +1172,17 @@ function sideDir(hi, back, deg) {
   return back.clone().multiplyScalar(Math.cos(r)).addScaledVector(perp, sign * Math.sin(r)).normalize();
 }
 function replayView(hi) {
-  const ch = C.holes[hi];
+  const ch = holeOf(shown()[0], hi);
   const back = new THREE.Vector3().subVectors(ch.teeV, ch.pinV).setY(0).normalize();
   return viewFor(holePoints(hi), sideDir(hi, back, 12), 22);
 }
 function holeView(hi) {
-  const ch = C.holes[hi];
+  const ch = holeOf(shown()[0], hi);
   const back = new THREE.Vector3().subVectors(ch.teeV, ch.pinV).setY(0).normalize();
   return viewFor(holePoints(hi), back, ch.par === 3 ? 34 : 40);
 }
 function shotView(hi, it) {
-  const ch = C.holes[hi], s = v3(it.start), e = v3(it.end);
+  const ch = holeOf(it.p, hi), s = v3(it.start), e = v3(it.end);
   const back = new THREE.Vector3().subVectors(s, e).setY(0);
   if (back.lengthSq() < 1) back.subVectors(ch.teeV, ch.pinV).setY(0);
   back.normalize();
@@ -1059,8 +1238,10 @@ const pdot = (pi) => `<span class="pd" style="--c:${PCOL[pi % PCOL.length]}"></s
 (function buildWho() {
   const seg = $('who');
   const opts = PL.map((p, i) => ({ v: i, html: `${pdot(i)}<span class="nm">${esc(p.name)}</span>` }));
-  if (PL.length > 1) opts.push({ v: 'both', html: '<span class="nm">Both</span>' });
+  if (PL.length > 1) opts.push({ v: 'both', html: `<span class="nm">${PL.length > 2 || COMPARE ? 'All' : 'Both'}</span>` });
   else seg.hidden = true;
+  seg.classList.toggle('many', opts.length > 3 || COMPARE);
+  if (COMPARE) seg.setAttribute('aria-label', 'Round');
   for (const o of opts) {
     const b = document.createElement('button'); b.innerHTML = o.html; b.dataset.v = o.v;
     b.addEventListener('click', () => setWho(o.v));
@@ -1134,12 +1315,12 @@ function renderScorecardState() {
     (DATA.clubNames && Object.keys(DATA.clubNames).length ? 'Club names come from GSPro’s club numbers and your settings.' : 'Club names are inferred from GSPro’s club numbers.');
 }
 if (T.tex && T.tex.osm !== false) document.body.insertAdjacentHTML('beforeend', '<div class="attrib">Map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors · elevation ' + (T.credit || 'NOAA/USGS') + (DATA.trees.credit && !DATA.trees.credit.includes('lidar') ? ' · trees ' + DATA.trees.credit : '') + '</div>');
-const PLAYED = (() => {
-  const m = /^(\d{4})-(\d\d)-(\d\d)$/.exec(DATA.playedDay || '');
-  const d = m ? new Date(+m[1], m[2] - 1, +m[3]) : DATA.played ? new Date(DATA.played) : null;
-  return d ? d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }) : '';
-})();
-$('meta').innerHTML = `<b>${esc(C.name)}</b>${PLAYED ? `<span class="played">${esc(PLAYED)}</span>` : ''}${C.teeType ? `<span>${esc(C.teeType)} tees${C.rating ? ' · ' + esc(C.rating) : ''}</span>` : ''}<span>Round ${DATA.roundId}</span>`;
+const PLAYED = COMPARE ? `${ROUNDS.length} rounds` : dayOf(DATA, { year: 'numeric', month: 'short', day: 'numeric' });
+const TEES = [...new Set(ROUNDS.map(r => r.course.teeType).filter(Boolean))];
+$('meta').innerHTML = `<b>${esc(C.name)}</b>${PLAYED ? `<span class="played">${esc(PLAYED)}${COMPARE ? ' compared' : ''}</span>` : ''}${TEES.length ? `<span>${esc(TEES.join(' and '))} tees${C.rating && !COMPARE ? ' · ' + esc(C.rating) : ''}</span>` : ''}${COMPARE ? '' : `<span>Round ${DATA.roundId}</span>`}` +
+  (missing.length ? `<span class="played">Couldn’t add ${missing.map(m => esc(m.replace(/^.*-round-/, 'round '))).join(', ')}</span>` : '');
+// a yardage for the players being shown: a range when their rounds were played from different tees
+const yardText = (vis, yardsOf) => { const y = vis.map(yardsOf), lo = Math.min(...y), hi = Math.max(...y); return lo === hi ? lo.toLocaleString() : `${lo.toLocaleString()}–${hi.toLocaleString()}`; };
 function playerTotal(pi) { const s = sums(pi, C.holes.map((_, i) => i)); return s; }
 function renderHoleCard() {
   const vis = shown();
@@ -1147,7 +1328,7 @@ function renderHoleCard() {
     $('h-label').textContent = 'Round';
     $('h-num').textContent = 'All'; $('h-num').classList.add('word');
     $('h-par').textContent = C.par;
-    $('h-yds').textContent = C.holes.reduce((a, h) => a + h.yards, 0).toLocaleString();
+    $('h-yds').textContent = yardText(vis, pi => C.holes.reduce((a, _, hi) => a + holeOf(pi, hi).yards, 0));
     $('h-score-l').textContent = vis.length > 1 ? 'Totals' : 'Total';
     $('h-score').innerHTML = vis.map(pi => `${vis.length > 1 ? pdot(pi) : ''}${playerTotal(pi).s}`).join('<span class="sep">·</span>');
     $('h-result').innerHTML = vis.map(pi => { const s = playerTotal(pi); return `<span class="pill">${vis.length > 1 ? pdot(pi) : ''}${esc(PL[pi].name)} ${toPar(s.s - s.par)}${s.all ? '' : ` thru ${s.done}`}</span>`; }).join('') + `<span>${esc(C.location || '')}</span>`;
@@ -1156,7 +1337,7 @@ function renderHoleCard() {
     $('h-label').textContent = 'Hole';
     $('h-num').textContent = ch.n; $('h-num').classList.remove('word');
     $('h-par').textContent = ch.par;
-    $('h-yds').textContent = ch.yards;
+    $('h-yds').textContent = yardText(vis, pi => holeOf(pi, state.hole).yards);
     $('h-score-l').textContent = vis.length > 1 ? 'Scores' : 'Score';
     // scores in scorecard notation (circle, square, doubled), each beside its player's color
     $('h-score').innerHTML = `<span class="scores">${vis.map(pi => `<span class="ps" title="${esc(PL[pi].name)}">${vis.length > 1 ? pdot(pi) : ''}${notation(PL[pi].holes[state.hole], ch.par)}</span>`).join('')}</span>`;
@@ -1215,11 +1396,11 @@ function renderList() {
   if (state.all) {
     fig.hidden = true;
     $('s-title').textContent = C.name;
-    $('s-sub').textContent = [C.location, `par ${C.par}`, C.teeType && `${C.teeType} tees`].filter(Boolean).join(' · ');
+    $('s-sub').textContent = [C.location, `par ${C.par}`, TEES.length && `${TEES.join(' and ')} tees`].filter(Boolean).join(' · ');
     C.holes.forEach((ch, hi) => {
       const li = document.createElement('li');
       const scores = vis.map(pi => { const h = PL[pi].holes[hi]; return h ? `<span>${vis.length > 1 ? pdot(pi) : ''}<b>${h.strokes}</b> ${h.complete ? toPar(h.strokes - ch.par) : 'so far'}</span>` : '<span>–</span>'; }).join('');
-      li.innerHTML = `<button class="row"><span class="badge ghost" style="--c:var(--line)">${ch.n}</span><span class="what"><span class="club">Par ${ch.par} · ${ch.yards} yds</span><span class="lie">${ch.index ? 'Stroke index ' + ch.index : ''}</span></span><span class="nums">${scores}</span></button>`;
+      li.innerHTML = `<button class="row"><span class="badge ghost" style="--c:var(--line)">${ch.n}</span><span class="what"><span class="club">Par ${ch.par} · ${yardText(vis, pi => holeOf(pi, hi).yards)} yds</span><span class="lie">${ch.index ? 'Stroke index ' + ch.index : ''}</span></span><span class="nums">${scores}</span></button>`;
       li.querySelector('button').addEventListener('click', () => goHole(hi));
       list.appendChild(li);
     });
@@ -1227,7 +1408,7 @@ function renderList() {
   }
   const ch = C.holes[state.hole];
   $('s-title').textContent = `Hole ${ch.n}`;
-  $('s-sub').textContent = `Par ${ch.par} · ${ch.yards} yds${ch.index ? ' · index ' + ch.index : ''} · tap a shot to replay it, or move the camera and tap it again to watch from there`;
+  $('s-sub').textContent = `Par ${ch.par} · ${yardText(vis, pi => holeOf(pi, state.hole).yards)} yds${ch.index ? ' · index ' + ch.index : ''} · tap a shot to replay it, or move the camera and tap it again to watch from there`;
   const img = DATA.images[String(ch.n)];
   fig.hidden = !img;
   if (img) { $('s-img').src = img; $('s-img').alt = `GSPro tee view of hole ${ch.n}`; $('s-cap').textContent = 'In-game tee view'; }
@@ -1261,6 +1442,7 @@ function play(queue, mode = 'hole') {
   ball.visible = true; setPlayLabel();
 }
 function markPlaying(it) {
+  aimAt(it || pickedShot());
   document.querySelectorAll('#s-list .row.playing').forEach(r => r.classList.remove('playing'));
   if (!it || !it.rowEl || !it.rowEl.isConnected) return;
   it.rowEl.classList.add('playing');
@@ -1333,8 +1515,22 @@ lb.addEventListener('click', () => closeTeeView());
 $('b-prev').addEventListener('click', () => (state.all ? goHole(NH - 1) : goHole((state.hole - 1 + NH) % NH)));
 $('b-next').addEventListener('click', () => (state.all ? goHole(0) : goHole((state.hole + 1) % NH)));
 $('b-all').addEventListener('click', () => (state.all ? goHole(state.hole) : goAll()));
-// play order across players comes from GSPro's global shot number
+// Play order across players comes from GSPro's global shot number. That means nothing between rounds, so compared
+// rounds play as golfers would together: everyone tees off, then whoever is furthest from their pin goes next.
+function honorOrder(hi) {
+  const lanes = shown().filter(pi => PL[pi].holes[hi]).map(pi => ({ h: PL[pi].holes[hi], pin: holeOf(pi, hi).pinV, items: PL[pi].holes[hi].items.filter(i => i.lines), k: 0 }));
+  const q = [];
+  const away = l => { const it = l.items[l.k]; return it.start ? horiz(v3(it.start), l.pin) : it.kind === 'putt' ? l.h.puttFromM : Infinity; };   // a drop goes with the shot before it
+  for (;;) {
+    const left = lanes.filter(l => l.k < l.items.length);
+    if (!left.length) return q;
+    const dropping = left.find(l => l.k && away(l) === Infinity), teeing = left.filter(l => !l.k);
+    const next = dropping || (teeing.length ? teeing : left).reduce((a, b) => (away(b) > away(a) ? b : a));
+    q.push(next.items[next.k++]);
+  }
+}
 function holeQueue(hi) {
+  if (COMPARE) return honorOrder(hi);
   const q = [];
   for (const pi of shown()) { const h = PL[pi].holes[hi]; if (h) q.push(...h.items.filter(i => i.lines)); }
   return q.sort((a, b) => a.gsn - b.gsn || a.stroke - b.stroke);
@@ -1449,7 +1645,7 @@ applyTheme();
 // holed from anywhere off the green: the big one. From 50+ yards to inside 10 feet: stuck it (kick-in inside 3 feet).
 function stiffness(it, start) {
   if (it.kind !== 'shot' || it.pen) return null;
-  const pin = C.holes[it.h].pinV, fromM = horiz(start, pin);
+  const pin = holeOf(it.p, it.h).pinV, fromM = horiz(start, pin);
   if (it.holed && it.toPinM < 0.5 && it.fromLie !== 'Green') {
     const dist = fromM * YD < 20 ? `${Math.round(fromM * FT)} ft` : `${Math.round(fromM * YD)} yd`;
     return { big: true, label: `Holed out! · ${dist}`, chip: 'Holed out', why: `Holed out from ${dist}${it.fromLie ? ' in the ' + it.fromLie.toLowerCase() : ''}` };
@@ -1558,7 +1754,7 @@ function cheerFx(at, info, color, now) {
 }
 function celebrate(it, now, info = it.stiff) {
   if (!info) return false;
-  const color = colorOf(it), pin = C.holes[it.h].pinV, ball = onGround(v3(it.end), 0.1);
+  const color = colorOf(it), pin = holeOf(it.p, it.h).pinV, ball = onGround(v3(it.end), 0.1);
   if (!info.noLabel) fx.push(cheerFx(ball.clone().setY(ball.y + 0.5), info, color, now));
   if (reduceMotion) return true;
   fx.push(targetFx(onGround(pin, 0), STIFF_IN, color, now));
@@ -1927,7 +2123,7 @@ function confettiFx(P, u, color, now, delay) {
   };
 }
 function aceBannerFx(it, color, now) {
-  const ch = C.holes[it.h], yd = Math.round(it.totalYd || ch.yards);
+  const ch = holeOf(it.p, it.h), yd = Math.round(it.totalYd || ch.yards);
   const club = it.kind === 'shot' && it.club != null ? clubName(it.club) : '';
   const el = document.createElement('div'); el.className = 'ace'; el.style.setProperty('--c', color);
   el.innerHTML = `<div class="ace-t">Hole in one</div><div class="ace-s">${esc(PL[it.p].name)} · Hole ${it.h + 1} · ${yd} yd${club ? ' · ' + esc(club) : ''}</div>`;
@@ -1967,7 +2163,7 @@ function aceFx(it, P, color, now) {
 // returns how long the replay should wait before moving on
 function scoreFx(it, now) {
   const sc = it.score; if (!sc) return 0;
-  const color = PCOL[it.p % PCOL.length], P = onGround(C.holes[it.h].pinV, 0.05);
+  const color = PCOL[it.p % PCOL.length], P = onGround(holeOf(it.p, it.h).pinV, 0.05);
   if (sc.kind === 'ace') { aceFx(it, P, color, now); return SCORE_HOLD.ace; }
   const holedOut = it.stiff && it.stiff.big;
   // a holed-out approach keeps its target and fireworks, under the score's banner
@@ -1982,7 +2178,7 @@ function scoreFx(it, now) {
 let previewTimer = 0;
 function previewScore(n) {
   if (state.all || reel) return;
-  const pi = state.who === 'both' ? 0 : state.who, hi = state.hole, ch = C.holes[hi];
+  const pi = state.who === 'both' ? 0 : state.who, hi = state.hole, ch = holeOf(pi, hi);
   const kind = ['birdie', 'eagle', 'albatross', 'ace'][n - 1], pin = [ch.pinV.x, ch.pinV.y, ch.pinV.z];
   const it = { p: pi, h: hi, kind: 'preview', start: ch.tee, end: pin, td: pin, score: { kind, name: { birdie: 'Birdie', eagle: 'Eagle', albatross: 'Albatross', ace: 'Hole in one' }[kind] } };
   stopAnim(); clearTimeout(previewTimer);
@@ -1994,7 +2190,7 @@ function previewScore(n) {
 const SPEED = 2.2, GREEN_R = 35;
 function greenView(it) {
   // frame the pin and where this ball lands and stops, looking down the line of the shot
-  const ch = C.holes[it.h], pin = ch.pinV, end = v3(it.end), s = v3(it.start);
+  const ch = holeOf(it.p, it.h), pin = ch.pinV, end = v3(it.end), s = v3(it.start);
   const R = Math.min(46, Math.max(22, horiz(end, pin) + 10));
   const pts = [pin, onGround(end), onGround(v3(it.td))];
   for (let a = 0; a < 8; a++) { const t = (a / 8) * Math.PI * 2; pts.push(new THREE.Vector3(pin.x + Math.cos(t) * R, pin.y, pin.z + Math.sin(t) * R)); }
@@ -2005,7 +2201,7 @@ function greenView(it) {
 function baseView(it) { return anim.mode === 'shot' ? shotView(it.h, it) : replayView(it.h); }
 function direct(it, first) {
   if (!anim.auto || !it.tl || anim.mode === 'reel') return false;
-  const pin = C.holes[it.h].pinV;
+  const pin = holeOf(it.p, it.h).pinV;
   const endsNear = horiz(v3(it.end), pin) < GREEN_R, startsNear = horiz(v3(it.start), pin) < 50;
   if (first) {
     if (endsNear && startsNear) { flyTo(greenView(it), anim.cam === 'green' ? 700 : 1000); anim.cam = 'green'; return true; }
@@ -2054,7 +2250,7 @@ function stepAnim(now) {
       if (u < 1) return;
       ball.visible = false;
       revealAll(it);
-      if (anim.cheer && !it.score) fx.push(cheerFx(onGround(C.holes[it.h].pinV, 1), { label: anim.cheer }, PCOL[it.p % PCOL.length], now));
+      if (anim.cheer && !it.score) fx.push(cheerFx(onGround(holeOf(it.p, it.h).pinV, 1), { label: anim.cheer }, PCOL[it.p % PCOL.length], now));
       nextItem(now, (fxOn && it.score && scoreFx(it, now)) || (anim.cheer ? 2200 : 600));
       return;
     }
@@ -2095,7 +2291,7 @@ function findHighlights() {
   PL.forEach((pl, pi) => {
     pl.holes.forEach((h, hi) => {
       if (!h) return;
-      const ch = C.holes[hi], items = h.items;
+      const ch = holeOf(pi, hi), items = h.items;
       const holing = items.find(x => x.score);
       const firstPutt = items.find(x => x.kind === 'putt' && x.lines);
       const puttStep = holing && (holing.kind === 'putt' || holing.putt) ? holing : null;
@@ -2160,14 +2356,14 @@ function findHighlights() {
     if (o.rank === RANK.bomb) o.val = o.title.startsWith('Bomb') ? Math.min(1, (o.it.bomb.carry - 240) / 60) : 1 - o.it.toPinM / STIFF_IN;
   }
   const pick = [...out].sort((a, b) => a.rank - b.rank || b.val - a.val).filter((o, k) => o.rank <= MUST || k < 10);
-  return pick.sort((a, b) => a.hi - b.hi || (a.it.gsn ?? 0) - (b.it.gsn ?? 0) || a.pi - b.pi);
+  return pick.sort((a, b) => a.hi - b.hi || (COMPARE ? a.pi - b.pi : 0) || (a.it.gsn ?? 0) - (b.it.gsn ?? 0) || a.pi - b.pi);
 }
 const HIGHLIGHTS = findHighlights();
 
 // cameras for each take
 function dtlView(it) {
   const s = v3(it.start), e = v3(it.end), back = new THREE.Vector3().subVectors(s, e).setY(0);
-  if (back.lengthSq() < 1) back.subVectors(C.holes[it.h].teeV, C.holes[it.h].pinV).setY(0);
+  if (back.lengthSq() < 1) back.subVectors(holeOf(it.p, it.h).teeV, holeOf(it.p, it.h).pinV).setY(0);
   back.normalize();
   const pts = [s, e, v3(it.td), ...it.flight.filter((_, k) => k % 3 === 0).map(v3)];
   return viewFor(pts, sideDir(it.h, back, 6), 11);
@@ -2180,14 +2376,14 @@ function landingView(it) {
 }
 function greenSideView(it) {
   // low, off the side of the green, watching the ball come in to the pin
-  const ch = C.holes[it.h], pin = ch.pinV, s = v3(it.start);
+  const ch = holeOf(it.p, it.h), pin = ch.pinV, s = v3(it.start);
   const fwd = new THREE.Vector3().subVectors(pin, s).setY(0).normalize();
   const pts = [pin, onGround(v3(it.end)), onGround(v3(it.td))];
   for (let a = 0; a < 8; a++) { const t = (a / 8) * Math.PI * 2; pts.push(new THREE.Vector3(pin.x + Math.cos(t) * 9, pin.y, pin.z + Math.sin(t) * 9)); }
   return viewFor(pts, sideDir(it.h, fwd, 58), 13);
 }
 function puttView(it) {
-  const h = PL[it.p].holes[it.h], pin = C.holes[it.h].pinV, from = it.puttPath ? it.puttPath[0] : it.tl ? v3(it.start) : h.puttFrom || pin;
+  const h = PL[it.p].holes[it.h], pin = holeOf(it.p, it.h).pinV, from = it.puttPath ? it.puttPath[0] : it.tl ? v3(it.start) : h.puttFrom || pin;
   const back = new THREE.Vector3().subVectors(from, pin).setY(0);
   if (back.lengthSq() < 0.5) back.set(1, 0, 0);
   back.normalize();
@@ -2232,6 +2428,7 @@ function placeReelUi() {
   reelCard.style.left = `${cx}px`; reelCard.style.top = `${top + 46}px`;
 }
 addEventListener('resize', placeReelUi); placeReelUi();
+new ResizeObserver(placeReelUi).observe(document.querySelector('.hole-card'));   // the card grows as scores and names fill it
 
 let reel = null;
 const sleep = ms => new Promise(r => setTimeout(r, ms * REEL_PACE));
@@ -2351,7 +2548,7 @@ function frame(now) {
   if (afterReplay && now >= afterReplay.at) { afterReplay = null; if (!state.all) flyTo(replayView(state.hole), 1200); }
   const dist = camera.position.distanceTo(controls.target);
   const flagScale = THREE.MathUtils.clamp(dist / 230, 0.3, 1);
-  for (const ch of C.holes) ch.flagGroup.scale.setScalar(flagScale);
+  for (const ch of C.holes) for (const f of ch.flags) f.group.scale.setScalar(flagScale);
   fitNearPlane(dist);
   fitSunShadow(dist);
   scene.fog.near = Math.max(dist * 1.4, 250); scene.fog.far = dist * 4.2 + 600;
@@ -2376,6 +2573,6 @@ onResize();
 goHole(0, { fly: false });
 flyTo(holeView(0), 0);
 requestAnimationFrame(frame);
-window.__viewer = { get autoplay() { return autoplay; }, goHole, goAll, setWho, setMini, selectItem, state, get anim() { return anim; }, get fx() { return fx.length; }, setFxTime: v => (FX_TIME = v), previewScore, highlights: HIGHLIGHTS, get reel() { return reel; }, setReelPace: v => (REEL_PACE = v), runReel, endReel,
+window.__viewer = { PL, C, ROUNDS, missing, holeOf, holeQueue, groundY, get autoplay() { return autoplay; }, goHole, goAll, setWho, setMini, selectItem, state, get anim() { return anim; }, get fx() { return fx.length; }, setFxTime: v => (FX_TIME = v), previewScore, highlights: HIGHLIGHTS, get reel() { return reel; }, setReelPace: v => (REEL_PACE = v), runReel, endReel,
   hiddenLines: () => PL.reduce((n, pl) => n + pl.holes.reduce((m, h) => m + (h ? h.items.filter(it => it.lines && Object.values(it.lines).some(l => !l.visible)).length : 0), 0), 0), celebrate: (pi, hi, k, big) => celebrate(PL[pi].holes[hi].items[k], performance.now(), big ? { big: true, label: 'Holed out! · 34 yd' } : undefined) };
 </script>

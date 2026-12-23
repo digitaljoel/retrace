@@ -1038,6 +1038,8 @@ data = {
         # no course file: tidy the folder key, e.g. HobbleCreek_GSP -> Hobble Creek
         "name": gkd.get("CourseName") if gkd and gkd.get("CourseName") else OSM_NAME or re.sub(r"(?<=[a-z])(?=[A-Z])", " ", re.sub(r"_GSP$", "", rows[0]["CourseKey"])).replace("_", " ").strip(),
         "gkd": bool(gkd),
+        # where this page's 0,0 is in GSPro's own x,z: rounds on the same course are lined up with it when compared
+        "origin": [round(float(OX), 3), round(float(OZ), 3)],
         "location": (gkd or {}).get("Location") or "", "designer": (gkd or {}).get("Designer") or "",
         "par": sum(ch["par"] for ch in course_holes),
         "teeType": max(set(t for t in tee_types if t), key=tee_types.count) if any(tee_types) else None,

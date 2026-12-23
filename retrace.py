@@ -593,15 +593,19 @@ def http(request, doing, timeout=300):
         raise RuntimeError(f"couldn't {doing}: {getattr(e, 'reason', e)}")
 
 
+def content_type(path):
+    return "text/javascript" if path.suffix == ".js" else "text/html"
+
+
 def gcs_upload(target, path):
     """Upload one page with the service account key, like gcloud storage cp would."""
     import urllib.parse, urllib.request
     bucket, _, folder = target[len("gs://"):].partition("/")
     name = f"{folder.strip('/')}/{path.name}" if folder.strip("/") else path.name
-    meta = json.dumps({"name": name, "contentType": "text/html", "cacheControl": "no-cache"}).encode()
+    meta = json.dumps({"name": name, "contentType": content_type(path), "cacheControl": "no-cache"}).encode()
     boundary = "retrace" + hashlib.sha1(os.urandom(16)).hexdigest()
     body = b"".join([f"--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n".encode(), meta,
-                     f"\r\n--{boundary}\r\nContent-Type: text/html\r\n\r\n".encode(), path.read_bytes(),
+                     f"\r\n--{boundary}\r\nContent-Type: {content_type(path)}\r\n\r\n".encode(), path.read_bytes(),
                      f"\r\n--{boundary}--\r\n".encode()])
     url = (f"https://storage.googleapis.com/upload/storage/v1/b/{urllib.parse.quote(bucket, safe='')}/o"
            "?uploadType=multipart")
@@ -626,12 +630,12 @@ def upload_command(target, path):
         tool = shutil.which("gcloud")
         if not tool:
             raise RuntimeError(f"no {GCP_KEY.name} next to retrace.py, and the gcloud command isn't installed")
-        return [tool, "storage", "cp", str(path), dest, "--cache-control=no-cache", "--content-type=text/html"]
+        return [tool, "storage", "cp", str(path), dest, "--cache-control=no-cache", f"--content-type={content_type(path)}"]
     if target.startswith("s3://"):
         tool = shutil.which("aws")
         if not tool:
             raise RuntimeError("the aws command isn't installed or isn't on PATH")
-        return [tool, "s3", "cp", str(path), dest, "--cache-control", "no-cache", "--content-type", "text/html",
+        return [tool, "s3", "cp", str(path), dest, "--cache-control", "no-cache", "--content-type", content_type(path),
                 "--only-show-errors"]
     raise RuntimeError(f"publish_to must start with gs:// or s3://, not {target!r}")
 
@@ -644,8 +648,10 @@ def publish(cfg, state):
     folder = rounds_dir(cfg)
     if not folder.is_dir():
         return True
-    # pages first, so the index never links to a page that isn't there yet
-    files = sorted(p for p in folder.glob("*.html") if p.name != make_index.INDEX) + [folder / make_index.INDEX]
+    # each page's .js file (its shots, for comparing rounds) and then the pages first, so that nothing links to
+    # a file that isn't there yet
+    pages = sorted(p for p in folder.glob("*.html") if p.name != make_index.INDEX)
+    files = [p.with_suffix(".js") for p in pages] + pages + [folder / make_index.INDEX]
     for path in files:
         if not path.exists():
             continue
@@ -864,7 +870,9 @@ def cmd_merge(cfg, a):
     print(f"Joining rounds {info1['round_id']} and {info2['round_id']}: {info['holes']} holes. Building the page...")
     page = build_page(cfg, source, info["course"], info["round_id"])
     if page:
-        (rounds_dir(cfg) / f"{stem_for(info2['course'], info2['round_id'])}.html").unlink(missing_ok=True)
+        old = rounds_dir(cfg) / f"{stem_for(info2['course'], info2['round_id'])}.html"
+        old.unlink(missing_ok=True)
+        old.with_suffix(".js").unlink(missing_ok=True)
         make_index.write_index(rounds_dir(cfg))
         state = load_state(cfg)
         for part in (info1, info2):                       # the parts stay in saved, but shouldn't get pages again

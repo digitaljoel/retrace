@@ -22,6 +22,8 @@ numpy, scipy and Pillow.
 """
 import argparse, json, os, subprocess, sys, tempfile
 
+import make_index
+
 here = os.path.dirname(os.path.abspath(__file__))
 ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 ap.add_argument("--round", required=True, help="path to currentRound.dat")
@@ -68,10 +70,5 @@ if a.clubs:
     meta["clubNames"] = {str(k): str(v) for k, v in json.loads(a.clubs).items()}
     data = json.dumps(meta, separators=(",", ":"))
 out = a.out or os.path.join(here, f"{meta['course']['key'].replace('_GSP', '').lower()}-round-{meta['roundId']}.html")
-tpl = open(os.path.join(here, "viewer.template.html"), encoding="utf-8").read()
-# a complete page (doctype, UTF-8, viewport) so it opens straight from disk or from a Cloud Storage bucket
-head = ('<!doctype html>\n<html lang="en">\n<head>\n'
-        '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">\n')
-page = head + tpl.replace("__ROUND_DATA__", data.replace("</", "<\\/")) + "\n</html>\n"
-open(out, "w", encoding="utf-8").write(page)
+open(out, "w", encoding="utf-8").write(make_index.round_page(data.replace("</", "<\\/")))
 print("wrote", out)
