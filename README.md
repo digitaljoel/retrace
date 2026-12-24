@@ -105,7 +105,7 @@ open a shot hit with it: its details show its "Club #". Then name it, for exampl
 
 ## Compare rounds on the same course
 
-Pick a course in the rounds list and tick two to four of its rounds, then **Compare**. They open together on one
+Pick a course in the rounds list and tick two to four of its rounds (or press **Select all** or **Select latest 4**), then **Compare**. They open together on one
 course, each in its own color and named by its date, with everyone's scores on the scorecard. Choose a round to see it
 alone, or **All** for all of them.
 
@@ -115,6 +115,7 @@ alone, or **All** for all of them.
 - **Replay hole** plays them like a group: everyone tees off, then whoever is furthest from their own pin goes next.
 - Turn on **Together** (or press T) to send every ball off at once: everyone's first shot, then everyone's second, and so
   on. It works with **Autoplay** too, and for the players in any round with more than one.
+- Whoever holes out leaves the green: their marks there go and their flag fades until the hole is over.
 
 The first time a Retrace with this feature updates the rounds list, it puts the current viewer into the pages you
 already have. The rounds aren't rebuilt.

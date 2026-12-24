@@ -1,6 +1,6 @@
 <meta charset="utf-8">
 <!-- raise this when pages already built should get the new viewer too (make_index.py sees to it) -->
-<meta name="retrace-viewer" content="2">
+<meta name="retrace-viewer" content="3">
 <title>Retrace</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -156,6 +156,7 @@ button { font: inherit; color: inherit; }
 .pinflag svg { position: absolute; left: 3px; width: 36px; height: 24px; overflow: visible; transform-origin: 0 50%; transition: opacity 0.2s, transform 0.2s; filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.45)); }
 .pinflag path { fill: var(--c); stroke: #14211A; stroke-width: 1.5; stroke-linejoin: round; }
 .pinflag svg.off { opacity: 0.7; }
+.pinflag svg.out { opacity: 0.2; }
 .pinflag svg.target { transform: scale(1.35); z-index: 1; }
 .pinflag:has(.target) { z-index: 99981 !important; }
 .comparing .hole-card.mini { box-sizing: border-box; max-width: calc(100% - 24px); }
@@ -359,9 +360,9 @@ button { font: inherit; color: inherit; }
 .shots.mini .sub, .shots.mini .shot-img, .shots.mini .note, .shots.mini .detail { display: none; }
 .shots.mini .list { flex: none; overflow: hidden; padding: 0 5px 5px; }
 .shots.mini .list > li { display: none; }
-.shots.mini .list > li:has(.row.playing) { display: block; }
-.shots.mini:not(:has(.row.playing)) .list > li:has(.row[aria-expanded="true"]) { display: block; }
-.shots.mini:not(:has(.row.playing, .row[aria-expanded="true"])) .list { display: none; }
+.shots.mini .list > li:has(.row.latest) { display: block; }   /* each player's last shot stays until their next one */
+.shots.mini:not(:has(.row.latest)) .list > li:has(.row[aria-expanded="true"]) { display: block; }
+.shots.mini:not(:has(.row.latest, .row[aria-expanded="true"])) .list { display: none; }
 .shots.mini .row { padding: 7px 8px; }
 
 .scorecard.mini { padding: 4px 6px; gap: 4px; }
@@ -1114,9 +1115,32 @@ function setVisibility() {
   holeLabels.forEach(o => (o.visible = state.all));
   ball.visible = !!anim && !anim.waves;
 }
+// While several players' shots replay, one who has holed out clears the green: where a ball stopped looks just like a
+// ball, so what's left there belongs to whoever is still playing. It all comes back once the hole is over.
+const outs = new Map();   // player -> the shots whose marks were cleared
+function holedOut(it) {
+  const h = PL[it.p].holes[it.h];
+  if (anim.mode !== 'hole' || shown().length < 2 || !h.complete || it !== h.items.filter(x => x.lines).pop()) return;
+  const pin = holeOf(it.p, it.h).pinV, near = p => p && horiz(p, pin) < 45;
+  const gone = h.items.filter(x => x.lines && (x.kind === 'putt' || (x.restObj && near(x.restObj.position)) || (x.landObj && near(x.landObj.position))));
+  for (const x of gone) {
+    if (x.restObj && (x.kind === 'putt' || near(x.restObj.position))) x.restObj.visible = false;
+    if (x.landObj && near(x.landObj.position)) x.landObj.visible = false;
+    if (x.lines.putt) x.lines.putt.visible = false;
+  }
+  outs.set(it.p, gone);
+  aimAt(null);
+}
+function bringBack() {
+  if (!outs.size) return;
+  const gone = [...outs.values()].flat();
+  outs.clear(); gone.forEach(revealAll);
+  if (!state.all) aimAt(pickedShot());
+}
 // a pole is its round's color; rounds sharing one each get a band of it, until one of them is playing
 function paintPole(f, it) {
-  const pis = it && f.pis.includes(it.p) ? [it.p] : f.cloths.filter(c => c.mark.style.display !== 'none').map(c => c.pi);
+  const there = f.cloths.filter(c => c.mark.style.display !== 'none').map(c => c.pi), still = there.filter(pi => !outs.has(pi));
+  const pis = it && f.pis.includes(it.p) ? [it.p] : still.length ? still : there;
   const bands = pis.map((pi, k) => `${PCOL[pi % PCOL.length]} ${(k / pis.length) * 100}% ${((k + 1) / pis.length) * 100}%`);
   f.mark.element.style.setProperty('--pole', `linear-gradient(${bands.length > 1 ? bands.join(', ') : `${bands[0]}, ${bands[0]}`})`);
 }
@@ -1125,7 +1149,7 @@ function aimAt(it) {
   if (!COMPARE) return;
   for (const f of C.holes[state.hole].flags) {
     paintPole(f, it);
-    for (const c of f.cloths) { c.mark.classList.toggle('off', !!it && c.pi !== it.p); c.mark.classList.toggle('target', !!it && c.pi === it.p); }
+    for (const c of f.cloths) { c.mark.classList.toggle('off', !!it && c.pi !== it.p); c.mark.classList.toggle('target', !!it && c.pi === it.p); c.mark.classList.toggle('out', outs.has(c.pi)); }
   }
 }
 const pickedShot = () => (state.selected ? PL[state.selected[0]].holes[state.selected[1]].items[state.selected[2]] : null);
@@ -1147,7 +1171,7 @@ function dimOthers() {
 // ---------------------------------------------------------------- camera
 const _v = new THREE.Vector3();
 const fitBox = { x0: -0.88, x1: 0.88, y0: -0.84, y1: 0.84, block: null, blockR: null };
-const MINI_SHOTS_H = 96;   // a compact shot card's height with its one row showing
+const miniShotsH = () => 46 + 50 * shown().length;   // a compact shot card's height with a row per player showing
 let REEL_TOP = null;   // while the highlight reel runs: the bottom of its title card, which shots are framed below
 function fitDistance(points, target, dirToCam) {
   const cam = camera.clone(); cam.updateProjectionMatrix();
@@ -1259,8 +1283,8 @@ function updateViewOffset() {
   const hx = Math.max(0.15, ((F.r - F.l) / w) * 0.93), hy = Math.max(0.15, ((F.b - F.t) / hgt) * 0.9);
   Object.assign(fitBox, { x0: cxN - hx, x1: cxN + hx, y0: cyN - hy, y1: cyN + hy });
   fitBox.block = w > 760 ? { x: ((card.right + 10) / w) * 2 - 1, y: 1 - ((card.bottom + 10) / hgt) * 2 } : null;
-  // room for the compact card's one shot row, which only shows during a replay
-  fitBox.blockR = w > 760 && miniShots ? { x: ((panel.left - 10) / w) * 2 - 1, y: 1 - ((panel.top + MINI_SHOTS_H + 10) / hgt) * 2 } : null;
+  // room for the compact card's shot rows, which only show during a replay
+  fitBox.blockR = w > 760 && miniShots ? { x: ((panel.left - 10) / w) * 2 - 1, y: 1 - ((panel.top + miniShotsH() + 10) / hgt) * 2 } : null;
   if (REEL_TOP != null) fitBox.y1 = Math.min(fitBox.y1, 1 - ((REEL_TOP + 14) / hgt) * 2);
   camera.setViewOffset(w, hgt, ox, oy, w, hgt);
   camera.aspect = w / hgt; camera.updateProjectionMatrix();
@@ -1397,7 +1421,7 @@ function itemRow(pi, hi, it) {
   const color = colorOf(it);
   if (it.kind === 'putt') {
     const putts = h.items.filter(i => i.kind === 'putt');
-    li.innerHTML = `<button class="row"><span class="badge ghost" style="--c:var(--ink-2)">${putts[0].stroke}${putts.length > 1 ? '+' : ''}</span><span class="what"><span class="club">${putts.length} putt${putts.length > 1 ? 's' : ''}</span><span class="lie">Auto-putt from ${Math.round(h.puttFromM * FT)} ft</span></span><span class="nums"><b>${putts.some(p => p.holed) ? 'Holed' : '—'}</b></span></button>`;
+    li.innerHTML = `<button class="row"><span class="badge ghost" style="--c:${shown().length > 1 ? color : 'var(--ink-2)'}">${putts[0].stroke}${putts.length > 1 ? '+' : ''}</span><span class="what"><span class="club">${putts.length} putt${putts.length > 1 ? 's' : ''}</span><span class="lie">Auto-putt from ${Math.round(h.puttFromM * FT)} ft</span></span><span class="nums"><b>${putts.some(p => p.holed) ? 'Holed' : '—'}</b></span></button>`;
   } else if (it.kind === 'penalty') {
     li.innerHTML = `<button class="row" aria-expanded="${open}"><span class="badge ghost" style="--c:#E0442E">${it.stroke}</span><span class="what"><span class="club">${it.ob ? 'Out of bounds' : 'Penalty stroke'}</span><span class="lie">${it.ob ? 'Stroke and distance · hit again from the same spot' : `Drop in the ${esc(it.dropLie.toLowerCase())}`}</span></span><span class="nums"><b>${Math.round(it.toPinM * YD)}</b>yd to pin</span></button>`;
   } else {
@@ -1418,7 +1442,7 @@ function itemRow(pi, hi, it) {
     }
   }
   const btn = li.querySelector('button');
-  const pc = it.kind === 'penalty' ? '#E0442E' : it.kind === 'shot' ? colorOf(it) : '#8A958E';
+  const pc = it.kind === 'penalty' ? '#E0442E' : it.kind === 'shot' || (it.kind === 'putt' && shown().length > 1) ? colorOf(it) : '#8A958E';
   btn.style.setProperty('--pc', pc.toUpperCase() === '#FFFFFF' ? '#8A958E' : pc);
   if (it.kind === 'putt') h.items.forEach(x => { if (x.kind === 'putt') x.rowEl = btn; }); else it.rowEl = btn;
   btn.addEventListener('click', () => selectItem(pi, hi, it.k, true));
@@ -1467,7 +1491,7 @@ function renderList() {
 // ---------------------------------------------------------------- actions
 function revealAll(it) { if (!it.lines) return; for (const l of Object.values(it.lines)) { l.geometry.instanceCount = Infinity; l.visible = true; } const on = !state.all; if (it.restObj) it.restObj.visible = on; if (it.landObj) it.landObj.visible = on; }
 function hideForPlay(it) { if (!it.lines) return; for (const l of Object.values(it.lines)) l.visible = false; if (it.restObj) it.restObj.visible = false; if (it.landObj) it.landObj.visible = false; }
-function stopAnim() { afterReplay = null; if (!anim) return; anim.queue.forEach(revealAll); anim = null; hideBalls(); setPlayLabel(); markPlaying(null); }
+function stopAnim() { afterReplay = null; bringBack(); if (!anim) return; anim.queue.forEach(revealAll); anim = null; hideBalls(); setPlayLabel(); markPlaying(null); }
 // mode 'hole' replays a whole hole from the hole view; 'shot' replays one shot from its own view
 function play(queue, mode = 'hole') {
   stopAnim();
@@ -1480,6 +1504,12 @@ function markPlaying(it) {
   // several at once when everyone plays together: then no one flag stands out
   const many = Array.isArray(it) ? it : null;
   if (many) it = many[0];
+  if (anim && it) {
+    anim.latest = anim.latest || {};
+    for (const x of many || [it]) anim.latest[x.p] = x;
+    document.querySelectorAll('#s-list .row.latest').forEach(r => r.classList.remove('latest'));
+    for (const x of Object.values(anim.latest)) if (x.rowEl) x.rowEl.classList.add('latest');
+  }
   aimAt(many && many.length > 1 ? null : it || pickedShot());
   document.querySelectorAll('#s-list .row.playing').forEach(r => r.classList.remove('playing'));
   if (many) many.forEach(x => x.rowEl && x.rowEl.isConnected && x.rowEl.classList.add('playing'));
@@ -2265,6 +2295,7 @@ function finishAnim(now) {
   if (done) done();
   // after a whole-hole replay, linger on the green, then pull back to the hole
   if (mode === 'hole' && auto && !autoplay) afterReplay = { at: now + (wasGreen ? 1800 : 900) };
+  else if (!autoplay) bringBack();
 }
 // a shot as it stands t seconds in: ball b on its way, and its line drawn up to there
 function drawFlight(it, t, b) {
@@ -2335,7 +2366,7 @@ function stepTogether(now, dt) {
       done = rollPutt(it, l.t, l.ball);
     } else done = l.t > 1.2;
     if (!done) continue;
-    revealAll(it); l.ball.visible = it.kind === 'putt' && !it.dropsIn;   // a miss waits by the hole for the next turn
+    revealAll(it); holedOut(it); l.ball.visible = it.kind === 'putt' && !it.dropsIn;   // a miss waits by the hole for the next turn
     if (it.water) splash(it, now, l.ball);
     const hold = it.water ? 1300 : it.score ? scoreFx(it, now) : it.stiff && celebrate(it, now) ? 2600 : 0;
     anim.hold = Math.max(anim.hold, now + hold);
@@ -2386,19 +2417,19 @@ function stepAnim(now) {
     if (it.puttPath) {
       if (!rollPutt(it, t, ball)) return;
       ball.visible = !it.dropsIn;   // a miss waits by the hole for the next one
-      revealAll(it);
+      revealAll(it); holedOut(it);
       if (anim.cheer && !it.score) fx.push(cheerFx(onGround(holeOf(it.p, it.h).pinV, 1), { label: anim.cheer }, PCOL[it.p % PCOL.length], now));
       nextItem(now, (fxOn && it.score && scoreFx(it, now)) || (anim.cheer ? 2200 : it.dropsIn ? 600 : 350));
       return;
     }
-    if (t > 1.2) { revealAll(it); nextItem(now, (it.score && scoreFx(it, now)) || 300); }
+    if (t > 1.2) { revealAll(it); holedOut(it); nextItem(now, (it.score && scoreFx(it, now)) || 300); }
     return;
   }
   drawFlight(it, t, ball);
   if (anim.chase && anim.auto) chaseCam(it, dt);
   direct(it, false);
   if (t >= it.tl.total) {
-    revealAll(it);
+    revealAll(it); holedOut(it);
     if (it.water) { splash(it, now); nextItem(now, 1300); return; }
     const hold = !fxOn ? 0 : it.score ? scoreFx(it, now) : it.stiff && celebrate(it, now) ? 2600 : 0;
     nextItem(now, hold || (anim.mode === 'reel' ? 500 : anim.cam === 'green' ? 1100 : 420));
@@ -2673,7 +2704,7 @@ function frame(now) {
   placeBallShadow(ball, ballShadow);
   for (const g of ghosts) placeBallShadow(g.ball, g.shadow);
   stepFx(now);
-  if (afterReplay && now >= afterReplay.at) { afterReplay = null; if (!state.all) flyTo(replayView(state.hole), 1200); }
+  if (afterReplay && now >= afterReplay.at) { afterReplay = null; bringBack(); if (!state.all) flyTo(replayView(state.hole), 1200); }
   const dist = camera.position.distanceTo(controls.target);
   const flagScale = THREE.MathUtils.clamp(dist / 230, 0.3, 1);
   for (const ch of C.holes) for (const f of ch.flags) f.group.scale.setScalar(flagScale);
@@ -2694,12 +2725,12 @@ function onResize() {
 }
 addEventListener('resize', () => { onResize(); flyTo(state.all ? overviewView() : holeView(state.hole), 0); });
 // once the viewer grabs the camera, the replay stops steering it
-controls.addEventListener('start', () => { tween = null; afterReplay = null; cameraIsYours = true; if (anim) anim.auto = false; });
+controls.addEventListener('start', () => { tween = null; if (afterReplay) bringBack(); afterReplay = null; cameraIsYours = true; if (anim) anim.auto = false; });
 
 onResize();
 goHole(0, { fly: false });
 flyTo(holeView(0), 0);
 requestAnimationFrame(frame);
-window.__viewer = { setTogether, turnView, ghosts, PL, C, ROUNDS, missing, holeOf, holeQueue, groundY, get autoplay() { return autoplay; }, goHole, goAll, setWho, setMini, selectItem, state, get anim() { return anim; }, get fx() { return fx.length; }, setFxTime: v => (FX_TIME = v), previewScore, highlights: HIGHLIGHTS, get reel() { return reel; }, setReelPace: v => (REEL_PACE = v), runReel, endReel,
+window.__viewer = { outs, setTogether, turnView, ghosts, PL, C, ROUNDS, missing, holeOf, holeQueue, groundY, get autoplay() { return autoplay; }, goHole, goAll, setWho, setMini, selectItem, state, get anim() { return anim; }, get fx() { return fx.length; }, setFxTime: v => (FX_TIME = v), previewScore, highlights: HIGHLIGHTS, get reel() { return reel; }, setReelPace: v => (REEL_PACE = v), runReel, endReel,
   hiddenLines: () => PL.reduce((n, pl) => n + pl.holes.reduce((m, h) => m + (h ? h.items.filter(it => it.lines && Object.values(it.lines).some(l => !l.visible)).length : 0), 0), 0), celebrate: (pi, hi, k, big) => celebrate(PL[pi].holes[hi].items[k], performance.now(), big ? { big: true, label: 'Holed out! · 34 yd' } : undefined) };
 </script>

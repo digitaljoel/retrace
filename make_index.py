@@ -149,7 +149,8 @@ def page_html(rounds):
     picker = ""
     if len(courses) > 1:
         options = "".join(f'<option value="{html.escape(c, quote=True)}">{html.escape(names[c])}</option>' for c in courses)
-        picker = f'<label class="pick">Course <select id="course"><option value="">All courses</option>{options}</select></label>'
+        picker = ('<div class="picker"><button class="quiet" id="all-courses" type="button" hidden>← All courses</button>'
+                  f'<label class="pick">Course <select id="course"><option value="">All courses</option>{options}</select></label></div>')
     if rounds:
         body = f'<ol class="rounds">{"".join(row_html(r) for r in rounds)}</ol>'
     else:
@@ -235,9 +236,14 @@ a:focus-visible, select:focus-visible { outline: 2px solid var(--focus); outline
   display: flex; align-items: center; justify-content: space-between; gap: 14px; background: var(--hover); box-shadow: var(--shadow);
   font-size: 14px; line-height: 1.35;
 }
-.compare button { font: 600 14px/1 var(--f-body); color: #FFFFFF; background: #1D63D6; border: 0; border-radius: 8px; padding: 12px 16px; cursor: pointer; white-space: nowrap; }
-.compare button:disabled { opacity: 0.45; cursor: default; }
-.compare button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.picker { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; }
+.compare .go { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.quiet { font: 600 14px/1 var(--f-body); color: var(--ink); background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 11px 14px; cursor: pointer; white-space: nowrap; }
+.quiet:hover { background: var(--hover); }
+.quiet:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+#compare-go { font: 600 14px/1 var(--f-body); color: #FFFFFF; background: #1D63D6; border: 0; border-radius: 8px; padding: 12px 16px; cursor: pointer; white-space: nowrap; }
+#compare-go:disabled { opacity: 0.45; cursor: default; }
+#compare-go:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 time { font: 500 12.5px/1.3 var(--f-data); color: var(--ink-2); }
 .course { min-width: 0; }
 .course strong { display: block; font: 800 25px/1.05 var(--f-display); letter-spacing: 0.02em; text-transform: uppercase; overflow-wrap: anywhere; }
@@ -268,7 +274,7 @@ footer { margin-top: 26px; font-size: 12px; line-height: 1.5; color: var(--ink-2
   __PICKER__
 </header>
 <main>__BODY__
-<div class="compare" id="compare" hidden><span id="compare-text" role="status"></span><button id="compare-go" type="button">Compare</button></div>
+<div class="compare" id="compare" hidden><span id="compare-text" role="status"></span><span class="go"><button class="quiet" id="compare-pick" type="button"></button><button id="compare-go" type="button">Compare</button></span></div>
 </main>
 <footer>Replays of rounds played in the GSPro golf simulator.</footer>
 </div>
@@ -277,13 +283,18 @@ const MAX = 4;   // rounds shown together
 const $ = id => document.getElementById(id), pick = $('course'), rows = [...document.querySelectorAll('.round')];
 const box = r => r.querySelector('.tick input');
 const ticked = () => rows.filter(r => box(r) && box(r).checked);
+// what one press selects: every round of the course, or the newest ones if there are too many (they're listed newest first)
+const quick = () => rows.filter(r => !r.hidden && box(r)).slice(0, MAX);
+const quickDone = () => ticked().length === quick().length && quick().every(r => box(r).checked);
 function updateCompare() {
-  const n = ticked().length;
+  const n = ticked().length, can = rows.filter(r => !r.hidden && box(r)).length;
+  $('compare-pick').textContent = quickDone() ? 'Clear' : can > MAX ? `Select latest ${MAX}` : 'Select all';
   rows.forEach(r => { if (box(r)) box(r).disabled = n >= MAX && !box(r).checked; });
   $('compare-text').textContent = n < 2 ? `Tick 2 to ${MAX} rounds to see them together` : `${n} rounds${n >= MAX ? ' (the most at once)' : ''}`;
   $('compare-go').disabled = n < 2;
 }
 function filterRounds() {
+  if (pick) $('all-courses').hidden = pick.value === '';
   rows.forEach(r => (r.hidden = !!pick && pick.value !== '' && r.dataset.course !== pick.value));
   const shown = rows.filter(r => !r.hidden), can = shown.filter(box);
   if (pick) $('count').textContent = shown.length + (shown.length === 1 ? ' round' : ' rounds');
@@ -295,6 +306,12 @@ function filterRounds() {
 }
 rows.forEach(r => box(r) && box(r).addEventListener('change', updateCompare));
 if (pick) pick.addEventListener('change', filterRounds);
+if (pick) $('all-courses').addEventListener('click', () => { pick.value = ''; filterRounds(); pick.focus({ preventScroll: true }); scrollTo(0, 0); });
+$('compare-pick').addEventListener('click', () => {
+  const want = quickDone() ? [] : quick();
+  rows.forEach(r => { if (box(r)) box(r).checked = want.includes(r); });
+  updateCompare();
+});
 $('compare-go').addEventListener('click', () => {
   // the others are drawn on the page with the most holes, then real ground, then the newest (they're listed newest first)
   const sel = ticked(), host = [...sel].sort((a, b) => b.dataset.holes - a.dataset.holes || b.dataset.real - a.dataset.real)[0];
