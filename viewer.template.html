@@ -1,6 +1,6 @@
 <meta charset="utf-8">
 <!-- raise this when pages already built should get the new viewer too (make_index.py sees to it) -->
-<meta name="retrace-viewer" content="5">
+<meta name="retrace-viewer" content="6">
 <title>Retrace</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -166,6 +166,10 @@ button { font: inherit; color: inherit; }
 .seg button span.nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .seg button .pd { width: 8px; height: 8px; border-radius: 50%; background: var(--c); flex: none; }
 .seg button[aria-pressed="true"] { background: var(--panel); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.18), inset 0 0 0 1px var(--line); }
+.speed { display: flex; align-items: center; gap: 9px; font: 600 12.5px/1 var(--f-body); color: var(--ink-2); }
+.speed input { flex: 1; min-width: 0; max-width: 190px; margin: 0; accent-color: var(--focus); cursor: pointer; }
+.speed output { font: 600 12.5px/1 var(--f-data); color: var(--ink); min-width: 4.4ch; padding: 4px 6px; border-radius: 6px; text-align: center; }
+.speed.fast output { background: var(--ink); color: var(--sky-bottom); }
 .cast { border: 0; margin: 0; padding: 0; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; font: 500 12.5px/1.3 var(--f-body); }
 .cast[hidden], .hole-card.mini .cast { display: none; }
 .cast legend { float: left; padding: 0; font-weight: 600; color: var(--ink-2); }
@@ -354,6 +358,9 @@ button { font: inherit; color: inherit; }
 .hole-card.mini .btn .mini-only { display: block; }
 .hole-card.mini .btn.stop svg:not(.i-stop), .hole-card.mini .btn[aria-pressed="true"]#b-auto svg:not(.i-stop) { display: none; }
 .hole-card.mini .btn.stop .i-stop, .hole-card.mini #b-auto[aria-pressed="true"] .i-stop { display: block; }
+.hole-card.mini .speed { gap: 6px; }
+.hole-card.mini .speed > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.hole-card.mini .speed input { flex: none; width: 104px; }
 .hole-card.mini .seg { padding: 2px; gap: 2px; border-radius: 8px; justify-self: start; }
 .hole-card.mini .seg button { padding: 5px 8px; flex: none; }
 .hole-card.mini .seg .pd + .nm { display: none; }
@@ -438,9 +445,11 @@ button { font: inherit; color: inherit; }
     <button class="btn" id="b-together" aria-pressed="false" hidden title="Replay everyone's first shot at once, then everyone's second, and so on (T)"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M2 13C3 7 6 4 10 3.6M2 13c2-4 5-5.6 9-5.4M2 13c3-2 6-2 9-.6"/><g fill="currentColor" stroke="none"><circle cx="12.4" cy="3.4" r="1.7"/><circle cx="13.2" cy="7.9" r="1.7"/><circle cx="13" cy="13" r="1.7"/></g></svg><span>Together</span></button>
     <button class="btn" id="b-auto" aria-pressed="false" title="Play every hole from here to the end of the round"><svg viewBox="0 0 16 16" fill="currentColor"><path d="M2 3.2v9.6c0 .5.5.8.9.5L8 9.9v2.9c0 .5.5.8.9.5l6-4.8a.6.6 0 0 0 0-1l-6-4.8c-.4-.3-.9 0-.9.5v2.9L2.9 2.7c-.4-.3-.9 0-.9.5Z"/></svg><svg class="i-stop" viewBox="0 0 16 16" fill="currentColor"><rect x="3.5" y="3.5" width="9" height="9" rx="1.5"/></svg><span>Autoplay</span></button>
   </div>
+  <label class="speed" id="speed" title="Replay speed (hold Space for 2×)"><span>Speed</span><input type="range" id="speed-in" min="0" max="4" step="1" value="1" list="speed-stops"><output id="speed-out" for="speed-in">1×</output></label>
+  <datalist id="speed-stops"><option value="0"></option><option value="1"></option><option value="2"></option><option value="3"></option><option value="4"></option></datalist>
   <div class="seg" id="who" role="group" aria-label="Player"></div>
   <fieldset class="cast" id="cast" hidden><legend>Players</legend></fieldset>
-  <div class="kbd">← → hole · P player · A all holes · Space replay · T together · M compact · drag to orbit · right-drag to move · scroll to zoom</div>
+  <div class="kbd">← → hole · P player · A all holes · Space replay, hold for 2× · Esc stop · T together · M compact · drag to orbit · right-drag to move · scroll to zoom</div>
 </section>
 
 <aside class="card shots" aria-label="Shots">
@@ -567,6 +576,12 @@ const YD = 1.0936133, FT = 3.28084;
 const STIFF_FROM = 50 / YD, STIFF_IN = 10 / FT;  // celebrate approaches from 50+ yards that finish inside 10 feet
 const TAP_IN = 24 / 12 / FT;                       // and anything from off the green that finishes within 24 inches
 const BOMB_CARRY = 240;                           // drives carrying this many yards explode off the tee
+// The page's own clock, in ms. Camera moves, replays, their pauses and the effects all run on it, so that a replay
+// can play faster or slower as a whole; it keeps real time when nothing is playing.
+let clock = 0, lastFrame = null;
+const timers = new Set();
+function later(ms, fn) { const t = { at: clock + ms, fn }; timers.add(t); return t; }   // setTimeout on that clock; timers.delete() cancels
+function runTimers() { for (const t of [...timers]) if (clock >= t.at && timers.delete(t)) t.fn(); }
 let FX_TIME = 1;                                  // effect clock rate (1 = real time)
 const PALETTE = ['#FF5B3F', '#FFC93D', '#45CFFF', '#FF77D4', '#FFFFFF', '#B18CFF', '#FF9A45', '#64F0C6'];
 const PCOL = ['#FF6A3D', '#3FC6FF', '#FFD23F', '#B990FF', '#5FE08C', '#FF7AC0', '#F4F4EE', '#C79A6B'];
@@ -1287,7 +1302,7 @@ let tween = null;
 function flyTo(view, ms = 950) {
   cameraIsYours = false;
   if (reduceMotion || ms === 0) { camera.position.copy(view.pos); controls.target.copy(view.target); controls.update(); tween = null; return; }
-  tween = { p0: camera.position.clone(), t0: controls.target.clone(), p1: view.pos, t1: view.target, start: performance.now(), ms };
+  tween = { p0: camera.position.clone(), t0: controls.target.clone(), p1: view.pos, t1: view.target, start: clock, ms };
 }
 function updateViewOffset() {
   const w = innerWidth, hgt = innerHeight;
@@ -1528,7 +1543,7 @@ function stopAnim() { afterReplay = null; bringBack(); if (!anim) return; anim.q
 function play(queue, mode = 'hole') {
   stopAnim();
   queue.forEach(hideForPlay);
-  const now = performance.now();
+  const now = clock;
   anim = { queue, mode, i: 0, t: 0, last: now, holdUntil: now + 250, started: -1, auto: true, cam: 'base' };
   ball.visible = true; setPlayLabel();
 }
@@ -1550,7 +1565,7 @@ function markPlaying(it) {
   const list = $('s-list'), r = it.rowEl.getBoundingClientRect(), L = list.getBoundingClientRect();
   if (r.top < L.top + 4 || r.bottom > L.bottom - 4) list.scrollBy({ top: r.top - L.top - (L.height - r.height) / 2, behavior: reduceMotion ? 'auto' : 'smooth' });
 }
-function setPlayLabel() { const on = !!anim && anim.mode !== 'reel'; $('b-play').querySelector('span').textContent = on ? 'Stop' : 'Replay hole'; $('b-play').classList.toggle('stop', on); }
+function setPlayLabel() { const on = !!anim && anim.mode !== 'reel'; $('b-play').querySelector('span').textContent = on ? 'Stop' : 'Replay hole'; $('b-play').classList.toggle('stop', on); $('b-play').title = on ? 'Stop (Esc)' : 'Replay this hole (Space)'; }
 function refresh() { setVisibility(); recolor(); dimOthers(); renderHoleCard(); renderList(); updateViewOffset(); }
 function goHole(hi, { fly = true } = {}) {
   userTakesOver();
@@ -1647,7 +1662,7 @@ $('b-play').addEventListener('click', () => {
 // choosing a hole, shot or player, or pressing Stop, does.
 const AUTO_LOOK = 1900, AUTO_LINGER = 1800;   // ms to take in the next hole before it starts, and the last before moving on
 function setAutoplay(a) {
-  if (autoplay) clearTimeout(autoplay.timer);
+  if (autoplay) timers.delete(autoplay.timer);
   // autoplay shrinks the hole card and shot list out of the way, and puts back what it changed when it stops
   if (a && !autoplay) { miniBeforeAuto = { hole: mini.hole, shots: mini.shots }; setMini({ hole: true, shots: true }, 'auto'); }
   else if (!a && autoplay && miniBeforeAuto) { const back = miniBeforeAuto; miniBeforeAuto = null; setMini(back, 'auto'); }
@@ -1661,10 +1676,10 @@ function autoplayFrom(hi) {
   if (hi >= NH) { setAutoplay(null); goAll(); return; }
   a.busy = true; goHole(hi, { fly: false }); a.busy = false;
   flyTo(holeView(hi), 1400);
-  a.timer = setTimeout(() => {
+  a.timer = later(AUTO_LOOK, () => {
     playHole(hi);
-    anim.onDone = () => { a.timer = setTimeout(() => autoplayFrom(hi + 1), AUTO_LINGER); };
-  }, AUTO_LOOK);
+    anim.onDone = () => { a.timer = later(AUTO_LINGER, () => autoplayFrom(hi + 1)); };
+  });
 }
 $('b-auto').addEventListener('click', () => {
   if (autoplay) { setAutoplay(null); stopAnim(); return; }
@@ -1673,6 +1688,37 @@ $('b-auto').addEventListener('click', () => {
   setAutoplay({ timer: 0, busy: false });
   autoplayFrom(from);
 });
+// ---------------------------------------------------------------- playback speed
+// The slider sets the speed and is remembered in this browser. Holding Space plays at 2x until it's let go, like in GSPro.
+const SPEEDS = [0.7, 1, 1.2, 1.5, 2], FAST = 2;
+let speed = 1, spaceHeld = false;
+const playing = () => !!(anim || afterReplay || autoplay || reel);
+function playbackRate() { return !playing() ? 1 : spaceHeld ? FAST : speed; }
+function showSpeed() {
+  const text = `${spaceHeld ? FAST : speed}×`;
+  $('speed-in').value = SPEEDS.indexOf(speed); $('speed-in').setAttribute('aria-valuetext', `${speed}×`);
+  $('speed-out').textContent = text; $('speed').classList.toggle('fast', spaceHeld);
+}
+function setSpeed(v) {
+  speed = SPEEDS.includes(v) ? v : 1; showSpeed();
+  try { localStorage.setItem('retrace-speed', String(speed)); } catch (e) { /* not remembered, still switched */ }
+}
+function holdSpace(on) { if (on !== spaceHeld) { spaceHeld = on; showSpeed(); } }
+$('speed-in').addEventListener('input', e => setSpeed(SPEEDS[+e.target.value]));
+$('speed-in').addEventListener('pointerup', e => e.target.blur());   // so the arrow keys go back to changing holes
+try { speed = SPEEDS.find(v => String(v) === localStorage.getItem('retrace-speed')) || 1; } catch (e) { /* storage unavailable: normal speed */ }
+showSpeed();
+// Caught before anything else sees it: the button that started the replay usually still has the focus, and Space would press it.
+// Once held, Space stays ours until it's let go, so a replay that ends meanwhile doesn't start over.
+addEventListener('keydown', e => {
+  if (e.key !== ' ' || e.metaKey || e.ctrlKey || e.altKey || !lb.hidden) return;
+  if (e.target.closest && e.target.closest('input:not([type="range"]), textarea')) return;
+  if (!spaceHeld && !playing()) return;
+  e.preventDefault(); e.stopPropagation(); holdSpace(true);
+}, true);
+addEventListener('keyup', e => { if (e.key === ' ' && spaceHeld) { e.preventDefault(); e.stopPropagation(); holdSpace(false); } }, true);
+addEventListener('blur', () => holdSpace(false));
+
 addEventListener('keydown', e => {
   if (e.target.closest && e.target.closest('input, textarea')) return;
   if (e.key === 'Escape' && !lb.hidden) { closeTeeView(); return; }
@@ -1687,6 +1733,7 @@ addEventListener('keydown', e => {
   else if ((e.key === 'h' || e.key === 'H') && !e.metaKey && !e.ctrlKey && !e.altKey) reelBtn.click();
   else if (e.key === 'Escape' && reel) endReel(false);
   else if (e.key === 'Escape' && autoplay) $('b-auto').click();
+  else if (e.key === 'Escape' && anim) stopAnim();
   else if (e.key === 'Escape' && state.selected) { const [pi, hi, k] = state.selected; selectItem(pi, hi, k, false); }
 });
 
@@ -1770,6 +1817,7 @@ const sparkTex = (() => {
   return new THREE.CanvasTexture(c);
 })();
 const easeOutBack = x => { const c1 = 1.70158, c3 = c1 + 1; return 1 + c3 * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2); };
+function paceCss(el) { for (const a of el.getAnimations({ subtree: true })) if (a.playbackRate !== playbackRate()) a.playbackRate = playbackRate(); }
 function stepFx(now) { for (let i = fx.length - 1; i >= 0; i--) if (!fx[i].update(now)) { fx[i].dispose(); fx.splice(i, 1); } }
 function clearFx() { while (fx.length) fx.pop().dispose(); shake = null; }
 let shake = null;
@@ -1852,7 +1900,7 @@ function fireworkFx(origin, color, now, delay = 0, scale = 1) {
 function cheerFx(at, info, color, now) {
   const el = css('anchor', `<span class="cheer${info.big ? ' big' : ''}${info.hot ? ' hot' : ''}${info.cls ? ' ' + info.cls : ''}" style="--c:${color}">${esc(info.label)}</span>`);
   const o = label(el, at), t0 = now;
-  return { update(now) { return (now - t0) * FX_TIME < 2700; }, dispose() { scene.remove(o); el.remove(); } };
+  return { update(now) { paceCss(el); return (now - t0) * FX_TIME < 2700; }, dispose() { scene.remove(o); el.remove(); } };
 }
 function celebrate(it, now, info = it.stiff) {
   if (!info) return false;
@@ -2240,7 +2288,7 @@ function aceBannerFx(it, color, now) {
   el.querySelector('.ace-t').style.fontSize = `${THREE.MathUtils.clamp((x1 - x0) * 0.125, 40, 150)}px`;
   document.body.appendChild(el);
   const t0 = now;
-  return { update(now) { return now - t0 < 6400; }, dispose() { el.remove(); } };
+  return { update(now) { paceCss(el); return now - t0 < 6400; }, dispose() { el.remove(); } };
 }
 function aceFx(it, P, color, now) {
   fx.push(aceBannerFx(it, color, now));
@@ -2285,10 +2333,10 @@ function previewScore(n) {
   const pi = state.who === 'both' ? 0 : state.who, hi = state.hole, ch = holeOf(pi, hi);
   const kind = ['birdie', 'eagle', 'albatross', 'ace'][n - 1], pin = [ch.pinV.x, ch.pinV.y, ch.pinV.z];
   const it = { p: pi, h: hi, kind: 'preview', start: ch.tee, end: pin, td: pin, score: { kind, name: { birdie: 'Birdie', eagle: 'Eagle', albatross: 'Albatross', ace: 'Hole in one' }[kind] } };
-  stopAnim(); clearTimeout(previewTimer);
+  stopAnim(); timers.delete(previewTimer);
   const view = greenView(it), far = camera.position.distanceTo(view.pos) > 8;
   if (far) flyTo(view, 900);
-  previewTimer = setTimeout(() => scoreFx(it, performance.now()), far && !reduceMotion ? 950 : 0);
+  previewTimer = later(far && !reduceMotion ? 950 : 0, () => scoreFx(it, clock));
 }
 
 const SPEED = 2.2, GREEN_R = 35;
@@ -2423,13 +2471,13 @@ function setTogether(on) {
   try { localStorage.setItem('retrace-together', on ? '1' : '0'); } catch (e) { /* not remembered, still switched */ }
   // a hole that's already playing starts over the new way
   if (!anim || anim.mode !== 'hole') return;
-  if (autoplay) { clearTimeout(autoplay.timer); autoplayFrom(state.hole); } else playHole(state.hole);
+  if (autoplay) { timers.delete(autoplay.timer); autoplayFrom(state.hole); } else playHole(state.hole);
 }
 $('b-together').addEventListener('click', () => setTogether(!together));
 $('b-together').setAttribute('aria-pressed', String(together));
 function stepAnim(now) {
   if (!anim) return;
-  const dt = Math.min(0.25, (now - anim.last) / 1000); anim.last = now;
+  const dt = (now - anim.last) / 1000; anim.last = now;
   if (anim.doneAt) { if (now >= anim.doneAt) finishAnim(now); return; }
   if (now < anim.holdUntil) return;
   if (anim.waves) { stepTogether(now, dt); return; }
@@ -2624,14 +2672,14 @@ addEventListener('resize', placeReelUi); placeReelUi();
 new ResizeObserver(placeReelUi).observe(document.querySelector('.hole-card'));   // the card grows as scores and names fill it
 
 let reel = null;
-const sleep = ms => new Promise(r => setTimeout(r, ms * REEL_PACE));
+const sleep = ms => new Promise(r => later(ms * REEL_PACE, r));
 function setReelLabel() {
   reelBtn.querySelector('span').textContent = reel ? `Stop · ${Math.min(reel.k + 1, HIGHLIGHTS.length)} of ${HIGHLIGHTS.length}` : 'Highlights';
   reelBtn.classList.toggle('on', !!reel);
 }
 async function cut(view) {
   // dip the 3D view to the sky and back: a soft cut that leaves the panels alone
-  if (!reduceMotion) { stage.classList.add('dip'); await sleep(240); }
+  if (!reduceMotion) { stage.classList.add('dip'); await new Promise(r => setTimeout(r, 240 * REEL_PACE)); }   // as long as the CSS fade, at any speed
   tween = null; flyTo(view, 0);
   if (!reduceMotion) stage.classList.remove('dip');
 }
@@ -2721,8 +2769,12 @@ function fitNearPlane(dist) {
   const near = THREE.MathUtils.clamp(Math.min(dist, camera.position.y - groundY(camera.position.x, camera.position.z)) * 0.3, 0.2, 2);
   if (Math.abs(near - camera.near) > 0.01) { camera.near = near; camera.updateProjectionMatrix(); }
 }
-function frame(now) {
+function frame(real) {
   requestAnimationFrame(frame);   // first, so that an error in one frame can't freeze the page
+  // a long gap (a hidden tab, a stall) counts as a short one, so the replay carries on from where it was
+  clock += Math.min(250, Math.max(0, real - (lastFrame ?? real))) * playbackRate(); lastFrame = real;
+  const now = clock;
+  runTimers();
   if (tween) {
     const k = Math.min(1, (now - tween.start) / tween.ms);
     const e = k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2;
@@ -2763,6 +2815,6 @@ onResize();
 goHole(Math.max(0, C.holes.findIndex(h => h.n === START_HOLE)), { fly: false });
 flyTo(holeView(state.hole), 0);
 requestAnimationFrame(frame);
-window.__viewer = { NAMES, CAST, outs, setTogether, turnView, ghosts, PL, C, ROUNDS, missing, holeOf, holeQueue, groundY, get autoplay() { return autoplay; }, goHole, goAll, setWho, setMini, selectItem, state, get anim() { return anim; }, get fx() { return fx.length; }, setFxTime: v => (FX_TIME = v), previewScore, highlights: HIGHLIGHTS, get reel() { return reel; }, setReelPace: v => (REEL_PACE = v), runReel, endReel,
-  hiddenLines: () => PL.reduce((n, pl) => n + pl.holes.reduce((m, h) => m + (h ? h.items.filter(it => it.lines && Object.values(it.lines).some(l => !l.visible)).length : 0), 0), 0), celebrate: (pi, hi, k, big) => celebrate(PL[pi].holes[hi].items[k], performance.now(), big ? { big: true, label: 'Holed out! · 34 yd' } : undefined) };
+window.__viewer = { setSpeed, get rate() { return playbackRate(); }, get clock() { return clock; }, NAMES, CAST, outs, setTogether, turnView, ghosts, PL, C, ROUNDS, missing, holeOf, holeQueue, groundY, get autoplay() { return autoplay; }, goHole, goAll, setWho, setMini, selectItem, state, get anim() { return anim; }, get fx() { return fx.length; }, setFxTime: v => (FX_TIME = v), previewScore, highlights: HIGHLIGHTS, get reel() { return reel; }, setReelPace: v => (REEL_PACE = v), runReel, endReel,
+  hiddenLines: () => PL.reduce((n, pl) => n + pl.holes.reduce((m, h) => m + (h ? h.items.filter(it => it.lines && Object.values(it.lines).some(l => !l.visible)).length : 0), 0), 0), celebrate: (pi, hi, k, big) => celebrate(PL[pi].holes[hi].items[k], clock, big ? { big: true, label: 'Holed out! · 34 yd' } : undefined) };
 </script>

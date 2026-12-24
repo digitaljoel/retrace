@@ -124,6 +124,15 @@ it while you watch.
 The first time a Retrace with this feature updates the rounds list, it puts the current viewer into the pages you
 already have. The rounds aren't rebuilt.
 
+## Playback speed
+
+The **Speed** slider on the hole card plays replays at 0.7×, 1×, 1.2×, 1.5× or 2×, and is remembered in that browser. It
+sets the pace of the whole replay: the ball, the camera, the pauses between shots and the celebrations, in **Autoplay**
+and **Highlights** too.
+
+While a replay is running, hold **Space** to play at 2×, say for a ball that rolls a long way; let go and it's back at
+the slider's speed. When nothing is playing, Space starts the hole's replay. Press **Esc** to stop one.
+
 ## How it knows a round is over
 
 GSPro's round file doesn't say when a round has ended, so Retrace works it out. It builds the page when:
@@ -412,7 +421,7 @@ in a penalty is never a highlight. In rounds with more than
 one player, the card leads with the player's name in their colour and the replayed shot is drawn in it. The
 best shots play from several angles, cut together under a title card: down the line, a chase cam behind
 bomb drives, a slow-motion landing view, and a slow-motion view from the green. Pressing anything else
-(or the button again, or Esc) stops it.
+(or the button again, or Esc) stops it, except Space, which plays it at 2× while held.
 
 The sun/moon button on the hole card switches between light and dark; the choice is remembered in
 that browser. Otherwise the page follows the system setting.
