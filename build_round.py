@@ -1008,17 +1008,18 @@ TEX = surface_texture()
 
 
 def in_water(it):
-    """Whether a shot that ended in a penalty area went in the water: its end lies on mapped water (or a few
-    metres short of it, as the edges are traced from imagery), below the sea, or GSPro's ending surface (15)
-    or landing material (TVGwater) says water."""
+    """Whether a shot that ended in a penalty area went in the water: the ball's path ends on mapped water (or a
+    few metres short of it, as the edges are traced from imagery), below the sea, or GSPro's ending surface (15)
+    or landing material (TVGwater) says water. EndingPOS won't do here: it is often the drop."""
     if it.get("toCode") == 15:   # GSPro's own ending surface: water
         return True
     if not it.get("pen") or it.get("ob"):
         return False
     if "water" in str(it["tdLie"]).lower():   # landed in it: GSPro's TVGwater material
         return True
-    e = xz(it["end"])
-    if SEA is not None and it["end"][1] < SEA + 0.5:
+    last = it["roll"][-1][0] if it["roll"] else it["end"]
+    e = xz(last)
+    if SEA is not None and last[1] < SEA + 0.5:
         return True
     if OSM_L is not None and not OSM_L["water"].is_empty:
         return float(shapely.distance(OSM_L["water"], shapely.points(*e))) <= 3.0

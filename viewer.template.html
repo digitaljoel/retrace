@@ -1,6 +1,6 @@
 <meta charset="utf-8">
 <!-- raise this when pages already built should get the new viewer too (make_index.py sees to it) -->
-<meta name="retrace-viewer" content="4">
+<meta name="retrace-viewer" content="5">
 <title>Retrace</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -986,6 +986,8 @@ PL.forEach((pl, pi) => {
       it.p = pi; it.h = hi; it.k = k;
       if (it.kind === 'shot' || it.kind === 'mulligan') {
         const mull = it.kind === 'mulligan';
+        // GSPro often ends a shot that found a penalty area at the drop; the ball itself stopped (or sank) where its path ends
+        if (it.pen && it.roll.length) { const [x, y, z] = it.roll[it.roll.length - 1]; it.end = [x, Math.max(y, groundY(x, z)), z]; }
         const flight = it.flight.map(v3);
         const start = v3(it.start);
         const roll = it.roll.map(r => new THREE.Vector3(r[0], Math.max(r[1], groundY(r[0], r[2])) + 0.12, r[2]));
