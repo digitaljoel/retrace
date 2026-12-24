@@ -109,6 +109,10 @@ Pick a course in the rounds list and tick two to four of its rounds (or press **
 course, each in its own color and named by its date, with everyone's scores on the scorecard. Choose a round to see it
 alone, or **All** for all of them.
 
+If more than one person played in those rounds, untick anyone you don't want under **Players** before you press **Compare**,
+say to see only your own rounds. Your choice is remembered in that browser, and the hole card has the same boxes to change
+it while you watch.
+
 - Pins move from day to day, so each round has its own flag in its color. Rounds that share a pin share the pole. While a shot
   replays, the flag it's going for stands out.
 - If the rounds were played from different tees, each has its own tee markers, and the yardage shows the range.

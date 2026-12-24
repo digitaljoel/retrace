@@ -132,7 +132,9 @@ def row_html(r):
     if r["stem"]:
         tick = (f'<label class="tick" hidden><input type="checkbox" value="{e(r["stem"], quote=True)}" '
                 f'aria-label="Compare the round of {e(nice_day(r["day"]))}"></label>')
+    names = json.dumps([p["name"] for p in r["players"]])
     return (f'<li class="round" data-course="{e(r["key"], quote=True)}" data-holes="{r["holes"]}" '
+            f'data-players="{e(names, quote=True)}" '
             f'data-real="{int(r["real"])}">{tick}<a href="{quote(r["file"])}">'
             f'<time datetime="{e(r["day"])}">{e(nice_day(r["day"]))}</time>'
             f'<span class="course"><strong>{e(r["course"])}</strong><small>{place}</small></span>'
@@ -236,6 +238,11 @@ a:focus-visible, select:focus-visible { outline: 2px solid var(--focus); outline
   display: flex; align-items: center; justify-content: space-between; gap: 14px; background: var(--hover); box-shadow: var(--shadow);
   font-size: 14px; line-height: 1.35;
 }
+.compare .what { display: grid; gap: 8px; min-width: 0; }
+.cast { border: 0; margin: 0; padding: 0; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; }
+.cast legend { float: left; padding: 0; color: var(--ink-2); }
+.cast label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; overflow-wrap: anywhere; }
+.cast input { width: 18px; height: 18px; margin: 0; accent-color: var(--focus); cursor: inherit; flex: none; }
 .picker { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; }
 .compare .go { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 .quiet { font: 600 14px/1 var(--f-body); color: var(--ink); background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 11px 14px; cursor: pointer; white-space: nowrap; }
@@ -274,7 +281,7 @@ footer { margin-top: 26px; font-size: 12px; line-height: 1.5; color: var(--ink-2
   __PICKER__
 </header>
 <main>__BODY__
-<div class="compare" id="compare" hidden><span id="compare-text" role="status"></span><span class="go"><button class="quiet" id="compare-pick" type="button"></button><button id="compare-go" type="button">Compare</button></span></div>
+<div class="compare" id="compare" hidden><span class="what"><span id="compare-text" role="status"></span><fieldset class="cast" id="cast" hidden><legend>Players</legend></fieldset></span><span class="go"><button class="quiet" id="compare-pick" type="button"></button><button id="compare-go" type="button">Compare</button></span></div>
 </main>
 <footer>Replays of rounds played in the GSPro golf simulator.</footer>
 </div>
@@ -286,12 +293,39 @@ const ticked = () => rows.filter(r => box(r) && box(r).checked);
 // what one press selects: every round of the course, or the newest ones if there are too many (they're listed newest first)
 const quick = () => rows.filter(r => !r.hidden && box(r)).slice(0, MAX);
 const quickDone = () => ticked().length === quick().length && quick().every(r => box(r).checked);
+// who to compare, asked when the ticked rounds had more than one player between them; whoever is left out stays left
+// out next time, in this browser
+const SKIP = 'retrace-compare-skip';
+let skip = [];
+try { const s = JSON.parse(localStorage.getItem(SKIP)); if (Array.isArray(s)) skip = s; } catch (e) { /* nobody left out */ }
+const namesIn = rs => [...new Set(rs.flatMap(r => JSON.parse(r.dataset.players)))];
+const cast = () => { const all = namesIn(ticked()); return all.length < 2 ? all : all.filter(n => !skip.includes(n)); };
+const comparing = () => { const c = cast(); return ticked().filter(r => JSON.parse(r.dataset.players).some(n => c.includes(n))); };
+function showCast() {
+  const names = namesIn(ticked()), list = $('cast'), had = document.activeElement && document.activeElement.closest('#cast label');
+  list.hidden = names.length < 2;
+  list.querySelectorAll('label').forEach(l => l.remove());
+  for (const n of names) {
+    const l = document.createElement('label'), i = document.createElement('input');
+    i.type = 'checkbox'; i.checked = !skip.includes(n);
+    i.addEventListener('change', () => {
+      skip = i.checked ? skip.filter(x => x !== n) : [...skip, n];
+      try { localStorage.setItem(SKIP, JSON.stringify(skip)); } catch (e) { /* only for now, then */ }
+      updateCompare();
+    });
+    l.append(i, n); list.append(l);
+    if (had && had.textContent === n) i.focus();
+  }
+}
 function updateCompare() {
-  const n = ticked().length, can = rows.filter(r => !r.hidden && box(r)).length;
+  showCast();
+  const n = ticked().length, m = comparing().length, can = rows.filter(r => !r.hidden && box(r)).length;
   $('compare-pick').textContent = quickDone() ? 'Clear' : can > MAX ? `Select latest ${MAX}` : 'Select all';
   rows.forEach(r => { if (box(r)) box(r).disabled = n >= MAX && !box(r).checked; });
   $('compare-text').textContent = n < 2 ? `Tick 2 to ${MAX} rounds to see them together` : `${n} rounds${n >= MAX ? ' (the most at once)' : ''}`;
-  $('compare-go').disabled = n < 2;
+  if (n >= 2 && m < 2) $('compare-text').textContent = m ? 'Only one of these rounds has the players you picked' : 'Pick at least one player';
+  else if (m < n && n >= 2) $('compare-text').textContent = `${m} of ${n} rounds have the players you picked`;
+  $('compare-go').disabled = m < 2;
 }
 function filterRounds() {
   if (pick) $('all-courses').hidden = pick.value === '';
@@ -314,8 +348,9 @@ $('compare-pick').addEventListener('click', () => {
 });
 $('compare-go').addEventListener('click', () => {
   // the others are drawn on the page with the most holes, then real ground, then the newest (they're listed newest first)
-  const sel = ticked(), host = [...sel].sort((a, b) => b.dataset.holes - a.dataset.holes || b.dataset.real - a.dataset.real)[0];
-  location.href = `${host.querySelector('a').getAttribute('href')}#with=${sel.filter(r => r !== host).map(r => box(r).value).join(',')}`;
+  const sel = comparing(), who = cast(), host = [...sel].sort((a, b) => b.dataset.holes - a.dataset.holes || b.dataset.real - a.dataset.real)[0];
+  location.href = `${host.querySelector('a').getAttribute('href')}#with=${sel.filter(r => r !== host).map(r => box(r).value).join(',')}`
+    + (who.length < namesIn(sel).length ? `&players=${who.map(encodeURIComponent).join(',')}` : '');
 });
 filterRounds();
 addEventListener('pageshow', filterRounds);   // coming back, the browser may restore the course and the ticks

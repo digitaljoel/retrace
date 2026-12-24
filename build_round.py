@@ -30,7 +30,31 @@ OSM_SHIFT = _opts.get("osm-shift")
 TREES = _opts.get("trees")                                            # real trees from lidar_trees.py
 BUILDINGS = _opts.get("buildings")                                    # measured building heights from lidar_trees.py
 ALIGN_DATA = None
-rows = json.load(open(ROUND, encoding="utf-8-sig"))
+
+
+def refile_penalties(rows):
+    """With several players, GSPro can file a penalty under whoever plays next: the row then has that player's name,
+    stroke number and positions, even from the hole before, but it repeats the ball speed of the shot it's for, which
+    is the row just before it. Give it back to the player who hit that shot; it ends where their next stroke starts."""
+    rows = [dict(r) for r in rows]
+    for i, r in enumerate(rows[1:], 1):
+        hit = rows[i - 1]
+        speed = (hit.get("GhostData") or {}).get("sp")
+        if (r["ShotResult"] not in (2, 3) or hit["UserGuid"] == r["UserGuid"] or hit["Hole"] != r["Hole"]
+                or not speed or (r.get("GhostData") or {}).get("sp") != speed):
+            continue
+        after = next((x for x in rows[i + 1:] if x["UserGuid"] == hit["UserGuid"] and x["Hole"] == hit["Hole"]), None)
+        spot, side = (after, "Starting") if after else (hit, "Starting" if r["ShotResult"] == 3 else "Ending")
+        r.update({k: hit[k] for k in ("UserGuid", "PlayerName", "ClubIndex", "StartingPOS", "StartingSurface")},
+                 HoleShot=after["HoleShot"] - 1 if after else hit["HoleShot"] + 1,
+                 GlobalShotNumber=after["GlobalShotNumber"] - 1 if after else hit["GlobalShotNumber"] + 1,
+                 EndingPOS=spot[side + "POS"], EndingSurface=spot[side + "Surface"],
+                 DistanceToPin=None)   # not recorded: measured once the pin is known
+        print(f"hole {r['Hole'] + 1}: a penalty filed under another player goes to {r['PlayerName']}, stroke {r['HoleShot']}")
+    return rows
+
+
+rows = refile_penalties(json.load(open(ROUND, encoding="utf-8-sig")))
 gkd = json.load(open(GKD, encoding="utf-8-sig")) if GKD != "-" and os.path.exists(GKD) else None
 # some course files have no out-of-bounds line, or no hazards: the field is then missing, null or empty
 OOB_COORDS = ((gkd or {}).get("pOOB") or {}).get("coords") or []
@@ -103,6 +127,8 @@ def build_items(hr):
     for r in hr:
         gsn = r["GlobalShotNumber"]
         if r["ShotResult"] in (2, 3):
+            if not items:
+                continue   # a penalty before the player's first shot on the hole can't be theirs
             # 2: penalty area, the row ends at the drop; 3: out of bounds / lost ball, stroke and distance:
             # the row ends back where the shot was played from
             items.append({"kind": "penalty", "stroke": r["HoleShot"], "gsn": gsn, "drop": T(r["EndingPOS"]),
@@ -157,7 +183,7 @@ def pin_pairs(hidx):
         for it in h["items"]:
             if it["kind"] == "shot" and not it.get("pen"):
                 out.append((xz(it["end"]), it["toPin"]))
-            elif it["kind"] == "penalty":
+            elif it["kind"] == "penalty" and it["toPin"] is not None:
                 out.append((xz(it["drop"]), it["toPin"]))
     return out
 
@@ -1030,6 +1056,12 @@ def pack_item(it):
     return {"kind": "putt", "stroke": it["stroke"], "gsn": it["gsn"], "holed": it["holed"],
             **({"fromM": round(it["fromM"], 2)} if "fromM" in it else {})}
 
+
+for p in players:   # penalties given back to their player have no distance of their own
+    for ch, h in zip(course_holes, p["holes"]):
+        for it in h["items"] if h else []:
+            if it["kind"] == "penalty" and it["toPin"] is None:
+                it["toPin"] = float(np.linalg.norm(xz(it["drop"]) - xz(ch["pin"])))
 
 white_sr = (gkd or {}).get(f"{(tee_types[0] or 'White')}SR") if gkd else None
 data = {

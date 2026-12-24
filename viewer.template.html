@@ -1,6 +1,6 @@
 <meta charset="utf-8">
 <!-- raise this when pages already built should get the new viewer too (make_index.py sees to it) -->
-<meta name="retrace-viewer" content="3">
+<meta name="retrace-viewer" content="4">
 <title>Retrace</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -166,6 +166,12 @@ button { font: inherit; color: inherit; }
 .seg button span.nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .seg button .pd { width: 8px; height: 8px; border-radius: 50%; background: var(--c); flex: none; }
 .seg button[aria-pressed="true"] { background: var(--panel); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.18), inset 0 0 0 1px var(--line); }
+.cast { border: 0; margin: 0; padding: 0; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; font: 500 12.5px/1.3 var(--f-body); }
+.cast[hidden], .hole-card.mini .cast { display: none; }
+.cast legend { float: left; padding: 0; font-weight: 600; color: var(--ink-2); }
+.cast label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; min-width: 0; overflow-wrap: anywhere; }
+.cast input { width: 16px; height: 16px; margin: 0; accent-color: var(--focus); cursor: inherit; flex: none; }
+.cast label:has(:disabled) { cursor: default; }
 .kbd { font: 500 10.5px/1.3 var(--f-data); color: var(--ink-2); }
 
 /* shot card */
@@ -433,6 +439,7 @@ button { font: inherit; color: inherit; }
     <button class="btn" id="b-auto" aria-pressed="false" title="Play every hole from here to the end of the round"><svg viewBox="0 0 16 16" fill="currentColor"><path d="M2 3.2v9.6c0 .5.5.8.9.5L8 9.9v2.9c0 .5.5.8.9.5l6-4.8a.6.6 0 0 0 0-1l-6-4.8c-.4-.3-.9 0-.9.5v2.9L2.9 2.7c-.4-.3-.9 0-.9.5Z"/></svg><svg class="i-stop" viewBox="0 0 16 16" fill="currentColor"><rect x="3.5" y="3.5" width="9" height="9" rx="1.5"/></svg><span>Autoplay</span></button>
   </div>
   <div class="seg" id="who" role="group" aria-label="Player"></div>
+  <fieldset class="cast" id="cast" hidden><legend>Players</legend></fieldset>
   <div class="kbd">← → hole · P player · A all holes · Space replay · T together · M compact · drag to orbit · right-drag to move · scroll to zoom</div>
 </section>
 
@@ -468,6 +475,10 @@ const C = DATA.course;
 // page.html#with=course-round-12,course-round-15 shows those rounds here too, each as another player. Every page has
 // a .js file beside it with its shots, tees and pins; it's a script so that this also works on pages opened from disk.
 const WITH = (/[#&]with=([^&]*)/.exec(location.hash) || ['', ''])[1].split(',').filter(s => /^[A-Za-z0-9_.-]+$/.test(s)).slice(0, 7);
+// &players=name,name keeps only those players' shots; without it, or if nobody by those names played, everyone's are shown
+const plain = s => { try { return decodeURIComponent(s); } catch (e) { return s; } };
+const ONLY = (/[#&]players=([^&]*)/.exec(location.hash) || ['', ''])[1].split(',').filter(Boolean).map(plain);
+const START_HOLE = +(/[#&]hole=(\d+)/.exec(location.hash) || [0, 0])[1];   // where changing the players left off
 addEventListener('hashchange', () => location.reload());
 const loadRound = stem => new Promise(done => {
   const el = document.createElement('script');
@@ -500,8 +511,14 @@ for (const [k, r] of (await Promise.all(WITH.map(loadRound))).entries()) {
   else if (!ROUNDS.some(x => x.roundId === r.roundId)) ROUNDS.push({ ...r, off });
 }
 const COMPARE = ROUNDS.length > 1;
-document.body.classList.toggle('comparing', COMPARE);
 ROUNDS.sort((a, b) => b.played - a.played);   // newest first, as in the rounds list
+const NAMES = [...new Set(ROUNDS.flatMap(r => r.players.map(p => p.name)))];
+const CAST = COMPARE && NAMES.some(n => ONLY.includes(n)) ? NAMES.filter(n => ONLY.includes(n)) : NAMES;   // the players shown
+if (COMPARE) {   // a round none of them played is left out
+  for (const r of ROUNDS) r.players = r.players.filter(p => CAST.includes(p.name));
+  ROUNDS.splice(0, ROUNDS.length, ...ROUNDS.filter(r => r.players.length));
+}
+document.body.classList.toggle('comparing', COMPARE);
 function dayOf(r, opts) {
   const m = /^(\d{4})-(\d\d)-(\d\d)$/.exec(r.playedDay || '');
   const d = m ? new Date(+m[1], m[2] - 1, +m[3]) : r.played ? new Date(r.played) : null;
@@ -964,7 +981,7 @@ PL.forEach((pl, pi) => {
     const ch = holeOf(pi, hi);
     h.group = new THREE.Group(); scene.add(h.group);
     h.labels = [];
-    let lastRest = null, lastLie = null;
+    let lastRest = ch.teeV, lastLie = null;   // on the tee, should a hole's first shot be missing from GSPro's file
     h.items.forEach((it, k) => {
       it.p = pi; it.h = hi; it.k = k;
       if (it.kind === 'shot' || it.kind === 'mulligan') {
@@ -1305,6 +1322,19 @@ const pdot = (pi) => `<span class="pd" style="--c:${PCOL[pi % PCOL.length]}"></s
     seg.appendChild(b);
   }
 })();
+// whose shots a comparison shows; the page starts over with the new choice, on the same hole
+if (COMPARE && NAMES.length > 1) {
+  $('cast').hidden = false;
+  for (const n of NAMES) {
+    const l = document.createElement('label'), on = CAST.includes(n);
+    l.innerHTML = `<input type="checkbox" ${on ? 'checked' : ''} ${on && CAST.length === 1 ? 'disabled' : ''}><span>${esc(n)}</span>`;
+    l.firstElementChild.addEventListener('change', e => {
+      const keep = NAMES.filter(x => (x === n ? e.target.checked : CAST.includes(x)));
+      location.hash = `with=${WITH.join(',')}${keep.length < NAMES.length ? `&players=${keep.map(encodeURIComponent).join(',')}` : ''}&hole=${C.holes[state.hole].n}`;
+    });
+    $('cast').appendChild(l);
+  }
+}
 const front = C.holes.filter(h => h.n <= 9).map(h => C.holes.indexOf(h)), back = C.holes.filter(h => h.n > 9).map(h => C.holes.indexOf(h));
 function sums(pi, idxs) {
   let s = 0, par = 0, done = 0;
@@ -2728,9 +2758,9 @@ addEventListener('resize', () => { onResize(); flyTo(state.all ? overviewView() 
 controls.addEventListener('start', () => { tween = null; if (afterReplay) bringBack(); afterReplay = null; cameraIsYours = true; if (anim) anim.auto = false; });
 
 onResize();
-goHole(0, { fly: false });
-flyTo(holeView(0), 0);
+goHole(Math.max(0, C.holes.findIndex(h => h.n === START_HOLE)), { fly: false });
+flyTo(holeView(state.hole), 0);
 requestAnimationFrame(frame);
-window.__viewer = { outs, setTogether, turnView, ghosts, PL, C, ROUNDS, missing, holeOf, holeQueue, groundY, get autoplay() { return autoplay; }, goHole, goAll, setWho, setMini, selectItem, state, get anim() { return anim; }, get fx() { return fx.length; }, setFxTime: v => (FX_TIME = v), previewScore, highlights: HIGHLIGHTS, get reel() { return reel; }, setReelPace: v => (REEL_PACE = v), runReel, endReel,
+window.__viewer = { NAMES, CAST, outs, setTogether, turnView, ghosts, PL, C, ROUNDS, missing, holeOf, holeQueue, groundY, get autoplay() { return autoplay; }, goHole, goAll, setWho, setMini, selectItem, state, get anim() { return anim; }, get fx() { return fx.length; }, setFxTime: v => (FX_TIME = v), previewScore, highlights: HIGHLIGHTS, get reel() { return reel; }, setReelPace: v => (REEL_PACE = v), runReel, endReel,
   hiddenLines: () => PL.reduce((n, pl) => n + pl.holes.reduce((m, h) => m + (h ? h.items.filter(it => it.lines && Object.values(it.lines).some(l => !l.visible)).length : 0), 0), 0), celebrate: (pi, hi, k, big) => celebrate(PL[pi].holes[hi].items[k], performance.now(), big ? { big: true, label: 'Holed out! · 34 yd' } : undefined) };
 </script>
